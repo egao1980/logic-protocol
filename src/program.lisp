@@ -1,8 +1,15 @@
 (in-package #:logic-protocol)
 
 ;;; Programs and the front functions. A PROGRAM is a backend, its opaque
-;;; state, the accepted rules in order, and the time step. It is not
-;;; thread-safe: callers serialize access to one program.
+;;; state, the accepted rules in order, and the time step.
+;;;
+;;; Threads: the reads (QUERY, HOLDS-P, EXPLAIN, all three with or without
+;;; :ASSUME, WEAK-INSTANCES, PROGRAM-FACTS, PROGRAM-BASE-FACTS,
+;;; PROGRAM-RULES) never change the program, and any number of threads may
+;;; run them on one program at once. The writes (ADD-RULE, ADD-RULES,
+;;; UPDATE, ASSERT-FACT, RETRACT-FACT, TICK) need the program to themselves:
+;;; no other read or write at the same time. So a program built once and then
+;;; only queried, such as a cached policy, needs no lock.
 ;;;
 ;;; Order guarantees (determinism): every list a front function returns is
 ;;; sorted. Facts and delta lists by FACT<; query answers by their values
@@ -14,11 +21,12 @@
 ;;; ground atoms; anything else signals LOGIC-SYNTAX-ERROR (FORM = that
 ;;; datum) before the backend is called.
 ;;;
-;;; :ASSUME (QUERY, HOLDS-P, EXPLAIN): a list of facts that hold as extra
-;;; base facts for this call only. The ones that are not base facts already
-;;; are asserted, the call runs, and they are retracted again (also on a
-;;; non-local exit). The program is unchanged afterwards. L1 evaluates a
-;;; request this way: the request's facts are the assumption.
+;;; :ASSUME (QUERY, HOLDS-P, EXPLAIN, WEAK-INSTANCES): a list of facts that
+;;; hold as extra base facts for this call only. The call reads a state from
+;;; BACKEND-ASSUME (the program's state plus those facts) and drops it; the
+;;; program's own state is never written, so the call is a read like any
+;;; other. L1 evaluates a request this way: the request's facts are the
+;;; assumption.
 
 (defclass program ()
   ((backend :initarg :backend :accessor program-backend)
@@ -134,29 +142,14 @@ LOGIC-UNSAFE-RULE when unsafe."
     body))
 
 (defun %call-with-assumptions (program facts meter thunk)
-  "Call THUNK with FACTS (checked, distinct) holding as extra base facts;
-withdraw them afterwards, also on a non-local exit."
-  (if (null facts)
-      (funcall thunk)
-      (let* ((backend (program-backend program))
-             (state (program-state program))
-             (base (let ((h (make-hash-table :test 'equal)))
-                     (dolist (f (backend-base-facts backend state) h)
-                       (setf (gethash f h) t))))
-             (new (remove-if (lambda (f) (gethash f base)) facts))
-             (asserted nil))
-        (if (null new)
-            (funcall thunk)
-            (unwind-protect
-                 (progn
-                   (backend-update backend state new '() meter)
-                   (setf asserted t)
-                   (funcall thunk))
-              ;; The withdrawal runs on its own meter: the call's budget may
-              ;; be the reason we are unwinding.
-              (when asserted
-                (backend-update backend state '() new
-                                (%meter :unlimited :update program))))))))
+  "Call THUNK with the state the call reads: PROGRAM's own state, or with
+FACTS (checked, distinct) the state BACKEND-ASSUME makes from it. PROGRAM is
+not written."
+  (funcall thunk
+           (if (null facts)
+               (program-state program)
+               (backend-assume (program-backend program) (program-state program)
+                               (program-rules program) facts meter))))
 
 (defun %query (program pattern limit budget assume)
   (let* ((body (%pattern-body program pattern))
@@ -165,10 +158,9 @@ withdraw them afterwards, also on a non-local exit."
          (meter (%meter budget :query program variables)))
     (%call-with-assumptions
      program assume meter
-     (lambda ()
+     (lambda (state)
        (let ((answers (normalize-answers
-                       (backend-query (program-backend program) (program-state program)
-                                      body meter)
+                       (backend-query (program-backend program) state body meter)
                        variables)))
          (if limit
              (subseq answers 0 (min limit (length answers)))
@@ -299,8 +291,8 @@ be a ground atom (LOGIC-SYNTAX-ERROR)."
   (let ((assume (%check-facts program assume)))
     (%call-with-assumptions
      program assume (%meter :unlimited :update program)
-     (lambda ()
-       (backend-explain (program-backend program) (program-state program) fact)))))
+     (lambda (state)
+       (backend-explain (program-backend program) state fact)))))
 
 (defun tick (program &key budget)
   "Advance one time step (BACKEND-TICK); increments PROGRAM-TIME. Needs

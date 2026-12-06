@@ -142,22 +142,45 @@
         "the backend never saw a bad pattern")))
 
 (deftest assume-is-temporary
+  ;; The mock has no BACKEND-ASSUME of its own: the default method builds a
+  ;; fresh state (rules, base facts, then the assumption) and the call reads
+  ;; that. The program's state is never written.
   (let* ((p (mock-program))
-         (mock (program-backend p)))
+         (mock (program-backend p))
+         (state (program-state p)))
     (update p :assert '((base 1)))
     (setf (mock-calls mock) '())
     (query p '(r ?x) :assume '((a 1) (base 1)))
     (ok (equal (calls-of mock :update :query)
-               '((:update ((a 1)) ())
-                 (:query ((r ?x)))
-                 (:update () ((a 1)))))
-        "only facts that are not base facts are assumed, then withdrawn")
+               '((:update ((base 1)) ())
+                 (:update ((a 1)) ())
+                 (:query ((r ?x)))))
+        "a fresh state gets the base facts, then only the new assumed facts")
+    (ok (eq (program-state p) state))
     (ok (equal (program-base-facts p) '((base 1))))
-    (explain p '(a 1) :assume '((a 1)))
+    (setf (mock-calls mock) '())
+    (query p '(r ?x) :assume '((base 1)))
+    (ok (null (calls-of mock :update)) "an assumption that is a base fact changes nothing")
+    (ok (typep (explain p '(a 1) :assume '((a 1))) 'proof))
+    (ok (typep (explain p '(a 1)) 'why-not))
     (ok (equal (program-base-facts p) '((base 1))))
     (setf (mock-answers mock) '(((?x . 1))))
     (ok (holds-p p '(r ?x) :assume '((a 2))))
     (ok (equal (program-base-facts p) '((base 1))))))
+
+(deftest assume-default-copies-rules
+  (let* ((p (mock-program))
+         (mock (program-backend p)))
+    (add-rules p '((rule (r ?x) :- (a ?x))))
+    (update p :assert '((base 1)))
+    (setf (mock-calls mock) '())
+    (query p '(r ?x) :assume '((a 1)))
+    (ok (equal (calls-of mock :add-rules :update :query)
+               '((:add-rules ((rule (r ?x) :- (a ?x))))
+                 (:update ((base 1)) ())
+                 (:update ((a 1)) ())
+                 (:query ((r ?x))))))
+    (ok (equal (mapcar #'rule-form (program-rules p)) '((rule (r ?x) :- (a ?x)))))))
 
 (deftest assume-withdrawn-on-unwind
   (let* ((mock (make-mock :answers '(((?x . 1)) ((?x . 2)) ((?x . 3))) :query-cost 5))

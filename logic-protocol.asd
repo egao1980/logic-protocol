@@ -1,5 +1,5 @@
 (defsystem "logic-protocol"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "CLOS logic protocol for cl-stack: facts, rules, queries, incremental update, proofs (Track L)"
   :author "egao1980"
   :license "MIT"
@@ -19,7 +19,7 @@
 
 (defsystem "logic-protocol/tests"
   :description "Protocol tests: terms, rule syntax, safety, stratification, restarts, budgets, normalization, weak constraints (mock backend)"
-  :depends-on ("logic-protocol" "rove")
+  :depends-on ("logic-protocol" "rove" "bordeaux-threads")
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -31,14 +31,15 @@
                (:file "backend-test")
                (:file "budget-test")
                (:file "model-test")
-               (:file "weak-test"))
+               (:file "weak-test")
+               (:file "concurrency-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "logic-protocol/conformance"
   :description "Backend conformance suite: runs against *LOGIC-BACKEND* (see conformance/package.lisp)"
-  :depends-on ("logic-protocol" "rove")
+  :depends-on ("logic-protocol" "rove" "bordeaux-threads")
   :pathname "conformance"
   :serial t
   :components ((:file "package")
@@ -53,4 +54,5 @@
                (:file "ui-form-test")
                (:file "policy-test")
                (:file "determinism-test")
-               (:file "weak-test")))
+               (:file "weak-test")
+               (:file "concurrency-test")))
