@@ -84,3 +84,41 @@ or of the error it signalled."
         (format nil "~D threads x ~D queries, wrong answers per thread: ~S"
                 *threads* *calls-per-thread* results))
     (ok (equal (model p) model) "the program is unchanged")))
+
+(deftest concurrent-assume-negation
+  ;; logic-backend-datalog#11: each call assumes one edge that makes one
+  ;; node reachable, so CUT-OFF (derived through NOT) loses that node. A
+  ;; backend that shares lookup scratch between threads answers with the
+  ;; unassumed CUT-OFF now and then.
+  (requiring (:stratified-negation)
+    (let* ((nodes '(x0 x1 x2 x3 x4 x5 x6 x7 x8 x9))
+           (p (make-test-program
+               :rules '((rule (reach ?x ?y) :- (edge ?x ?y))
+                        (rule (reach ?x ?z) :- (reach ?x ?y) (edge ?y ?z))
+                        (rule (cut-off ?x) :- (node ?x) (not (reach start ?x))))
+               :facts (append '((edge start n1) (edge n1 n2) (edge n2 n3)
+                                (edge n3 n4) (edge n4 n5))
+                              (mapcar (lambda (x) (list 'node x)) nodes))))
+           (model (model p))
+           (results
+             (run-threads
+              *threads*
+              (lambda (i)
+                (loop for j below *calls-per-thread*
+                      for x = (nth (mod (+ i j) (length nodes)) nodes)
+                      for assume = (list (list 'edge 'n5 x))
+                      count (not (and (equal (query p '(cut-off ?x) :assume assume)
+                                             (loop for y in nodes
+                                                   unless (eq y x)
+                                                     collect (list (cons '?x y))))
+                                      (not (holds-p p (list 'cut-off x) :assume assume))
+                                      (holds-p p (list 'reach 'start x) :assume assume)
+                                      (typep (explain p (list 'cut-off x) :assume assume)
+                                             'why-not)
+                                      (typep (explain p (list 'reach 'start x) :assume assume)
+                                             'proof)
+                                      (holds-p p (list 'cut-off x)))))))))
+      (ok (all-zero-p results)
+          (format nil "~D threads x ~D calls, wrong answers per thread: ~S"
+                  *threads* *calls-per-thread* results))
+      (ok (equal (model p) model) "the program is unchanged"))))

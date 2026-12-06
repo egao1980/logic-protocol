@@ -29,5 +29,6 @@ MIT — see [LICENSE](LICENSE).
 
 ## Changes
 
+- 0.4.1: conformance test `concurrent-assume-negation`: 8 threads of `:assume` reads through `not` (logic-backend-datalog#11).
 - 0.4.0: `add-rules` stratifies the batch once (was once per rule, quadratic); `%strata` linear. Errors name reserved relation names (`next`, `choice`, `weak`, …), new `+reserved-relation-names+`. `explain :depth`, `truncate-proof`, `proof-rules`, `proof-truncated-p`; proof summaries walk shared subproofs once. Per-rule checks of a batch now all run before its stratification check.
 - 0.3.0: `:assume` no longer writes the program. New GF `backend-assume` (default method rebuilds a fresh state); the thread contract is in the header of `src/program.lisp`. Conformance: `concurrency-test` (8 threads x 200 calls on one program). Tests depend on `bordeaux-threads`.
