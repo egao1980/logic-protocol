@@ -1,5 +1,5 @@
 (defsystem "logic-protocol"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "CLOS logic protocol for cl-stack: facts, rules, queries, incremental update, proofs (Track L)"
   :author "egao1980"
   :license "MIT"

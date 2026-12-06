@@ -6,7 +6,7 @@
    #:logic-variable-p #:logic-constant-p #:logic-term-p
    #:logic-atom-p #:ground-atom-p #:atom-relation #:atom-args
    #:atom-variables #:substitute-bindings #:builtin-literal-p
-   #:term< #:fact< #:sort-facts
+   #:term< #:fact< #:sort-facts #:+reserved-relation-names+
    ;; rules (rules.lisp)
    #:rule #:parse-rule #:rule-head #:rule-body #:rule-kind
    #:rule-choice-bounds #:rule-name #:rule-properties #:rule-form
@@ -16,6 +16,7 @@
    #:delta #:make-delta #:delta-added #:delta-removed #:delta-empty-p #:delta-relations
    #:proof #:proof-fact #:proof-rule #:proof-premises #:proof-negated #:proof-builtins
    #:proof-bindings #:proof-base-p #:proof-height #:proof-base-facts
+   #:proof-rules #:proof-truncated-p #:truncate-proof
    #:why-not #:why-not-fact #:why-not-reasons
    #:why-not-reason #:reason-rule #:reason-literal #:reason-index
    ;; budgets (budget.lisp)

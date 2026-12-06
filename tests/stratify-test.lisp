@@ -99,3 +99,79 @@
     (add-rule p (first *two-player*))
     (ok (signals (add-rule p (second *two-player*)) 'logic-unstratifiable))
     (ok (= (length (program-rules p)) 1))))
+
+;;; One stratification per ADD-RULES call (#5, #6)
+
+(deftest add-rules-batch-reports-each-culprit
+  (let ((p (mock-program))
+        (seen '()))
+    (handler-bind ((logic-unstratifiable
+                     (lambda (c)
+                       (push (list (rule-form (logic-error-rule c)) (logic-error-cycle c)) seen)
+                       (drop-rule c))))
+      (add-rules p '((rule (a ?x) :- (d ?x))
+                     (rule (p ?x) :- (d ?x) (not (q ?x)))
+                     (rule (q ?x) :- (d ?x) (not (p ?x)))
+                     (rule (b ?x) :- (a ?x) (not (p ?x)))
+                     (rule (w ?x) :- (m ?x ?y) (not (w ?y)))
+                     (rule (c ?x) :- (b ?x)))))
+    (ok (equal (reverse seen)
+               '(((rule (q ?x) :- (d ?x) (not (p ?x))) (p q))
+                 ((rule (w ?x) :- (m ?x ?y) (not (w ?y))) (w))))
+        "the rule that closes each cycle, in batch order, with its cycle")
+    (ok (equal (mapcar #'rule-form (program-rules p))
+               '((rule (a ?x) :- (d ?x))
+                 (rule (p ?x) :- (d ?x) (not (q ?x)))
+                 (rule (b ?x) :- (a ?x) (not (p ?x)))
+                 (rule (c ?x) :- (b ?x)))))))
+
+(deftest add-rules-per-rule-checks-come-first
+  ;; Since 0.4.0 every rule's own checks run before the batch is stratified.
+  (let ((p (mock-program))
+        (seen '()))
+    (handler-bind ((logic-error (lambda (c) (push (type-of c) seen) (drop-rule c))))
+      (add-rules p (append *two-player* '((rule (u ?x) :- (d ?y))))))
+    (ok (equal (reverse seen) '(logic-unsafe-rule logic-unstratifiable)))
+    (ok (equal (mapcar #'rule-form (program-rules p)) (list (first *two-player*))))))
+
+(deftest add-rules-use-backend-rechecks-the-rest
+  ;; After USE-BACKEND on a stratification error, the rest of the batch is
+  ;; checked against the new backend (here it lacks :TIME-STEP).
+  (let* ((asp (make-mock :name :asp :features '(:stratified-negation :unstratified-negation)))
+         (p (mock-program))
+         (seen '()))
+    (handler-bind ((logic-unstratifiable (lambda (c) (use-backend asp c)))
+                   (logic-unsupported-rule (lambda (c)
+                                             (push (logic-error-feature c) seen)
+                                             (drop-rule c))))
+      (add-rules p (append *two-player* '((rule (next (t ?x)) :- (p ?x))))))
+    (ok (eq (program-backend p) asp))
+    (ok (equal seen '(:time-step)))
+    (ok (equal (mapcar #'rule-form (program-rules p)) *two-player*))))
+
+(defun layered-rules (n)
+  "N stratified rules over about N/2 relations, with negation: rule I
+derives (rI ?x) from (rJ ?x) and not (rK ?x) for J, K < I."
+  (loop for i from 1 to n
+        collect (let ((head (intern (format nil "R~D" i) :logic-protocol/tests))
+                      (pos (intern (format nil "R~D" (floor i 2)) :logic-protocol/tests))
+                      (neg (intern (format nil "R~D" (floor i 3)) :logic-protocol/tests)))
+                  `(rule (,head ?x) :- (,pos ?x) (d ?x) (not (,neg ?x))))))
+
+(defun build-seconds (rules)
+  "Seconds of run time to build a mock program from RULES, measured over
+enough repetitions to see the clock tick."
+  (let ((start (get-internal-run-time))
+        (runs 0))
+    (loop do (make-program :backend (make-mock) :rules rules :budget :unlimited)
+             (incf runs)
+          until (> (- (get-internal-run-time) start) (* internal-time-units-per-second 1/5)))
+    (/ (- (get-internal-run-time) start) internal-time-units-per-second runs)))
+
+(deftest add-rules-is-linear-in-the-batch
+  (let* ((small (build-seconds (layered-rules 250)))
+         (large (build-seconds (layered-rules 1000)))
+         (ratio (/ large (max small 1d-9))))
+    ;; Linear: about 4; one stratification per rule: about 16 or more.
+    (ok (< ratio 9) (format nil "1000 rules / 250 rules: ~,1F (~,4Fs / ~,4Fs)"
+                            ratio large small))))
