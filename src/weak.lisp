@@ -28,13 +28,12 @@
 ;;;   backend is not called.
 ;;;
 ;;;   Evaluation. RULES are never added to PROGRAM, and PROGRAM's own rules
-;;;   are left alone. The facts of ASSUME that are not base facts hold for the
-;;;   whole call: asserted once before the first body is evaluated, withdrawn
-;;;   once after the last (also on a non-local exit), exactly as QUERY's
-;;;   :ASSUME. The body of each remaining rule, in RULES order, is evaluated
-;;;   over the model once, as QUERY evaluates the pattern (and . BODY): one
-;;;   BACKEND-QUERY call per rule, given the body list, and its answers
-;;;   projected, deduplicated and sorted as QUERY sorts them (by values in the
+;;;   are left alone. ASSUME holds for the whole call, exactly as QUERY's
+;;;   :ASSUME: one BACKEND-ASSUME before the first body is evaluated, and
+;;;   every body reads its state. PROGRAM is never written. The body of each
+;;;   remaining rule, in RULES order, is evaluated over the model once, as
+;;;   QUERY evaluates the pattern (and . BODY): one BACKEND-QUERY call per
+;;;   rule, given the body list, and its answers projected, deduplicated and sorted as QUERY sorts them (by values in the
 ;;;   body's first-occurrence variable order, TERM<). Each answer A, in that
 ;;;   order, gives
 ;;;     the instance   (W' L . TERMS')    W', TERMS' = RULE-WEIGHT, RULE-TERMS
@@ -45,7 +44,7 @@
 ;;;   symbol), LOGIC-SYNTAX-ERROR is signalled with FORM = that instance,
 ;;;   PROGRAM, and a REASON naming the weight, inside a CONTINUE restart: skip
 ;;;   that answer and go on (clingo drops such an instance). Declined, it
-;;;   unwinds the call like any error (ASSUME is withdrawn).
+;;;   unwinds the call like any error.
 ;;;
 ;;;   INSTANCES: the distinct instances (EQUAL), sorted by FACT<: compared
 ;;;   element by element with TERM<, so by weight, then level, then terms. An
@@ -60,11 +59,11 @@
 ;;;
 ;;;   Budget: one meter for the whole call, operation :QUERY, under BUDGET (a
 ;;;   budget designator, budget.lisp), shared by every body query and by the
-;;;   assertion of ASSUME (whose withdrawal is unmetered, as in QUERY). So the
-;;;   steps of all rules add up. LOGIC-BUDGET-EXCEEDED offers CONTINUE
-;;;   (CHARGE-BUDGET) and USE-VALUE: abandon the call, withdraw ASSUME, and
-;;;   return VALUE from WEAK-INSTANCES. Its PARTIAL is the answers found so
-;;;   far of the body being evaluated, sorted as QUERY sorts them.
+;;;   BACKEND-ASSUME of ASSUME. So the steps of all rules add up.
+;;;   LOGIC-BUDGET-EXCEEDED offers CONTINUE (CHARGE-BUDGET) and USE-VALUE:
+;;;   abandon the call and return VALUE from WEAK-INSTANCES. Its PARTIAL is
+;;;   the answers found so far of the body being evaluated, sorted as QUERY
+;;;   sorts them.
 ;;;
 ;;; WEAK-COST instances → ((LEVEL . SUM) ...)
 ;;;
@@ -89,10 +88,9 @@ the file header for the checks, restarts and budget."
            (meter (%meter budget :query program))) ; one meter for the call
       (if (null rules)
           (values nil nil)                         ; no backend call at all
-          ;; Inside WITH-USE-VALUE, so taking USE-VALUE withdraws ASSUME.
           (%call-with-assumptions
            program assume meter
-           (lambda () (%weak-ground program rules meter)))))))
+           (lambda (state) (%weak-ground program state rules meter)))))))
 
 (defun %weak-rule (program item)
   "ITEM (a form or a RULE) checked for WEAK-INSTANCES: parsed, of kind :WEAK,
@@ -143,12 +141,11 @@ CONTINUE restart; taken, it returns NIL (skip this answer)."
             :report "Skip this instance and go on with the next answer."
             nil)))))
 
-(defun %weak-ground (program rules meter)
+(defun %weak-ground (program state rules meter)
   "Evaluate the body of each of RULES (checked :WEAK rules) once over
-PROGRAM's model under METER, in order, and return (values INSTANCES
-GROUNDINGS) as the file header defines them."
+STATE (PROGRAM's, or the one :ASSUME reads) under METER, in order,
+and return (values INSTANCES GROUNDINGS) as the file header defines them."
   (let ((backend (program-backend program))
-        (state (program-state program))
         (order '())                                 ; distinct instances, newest first
         (groundings (make-hash-table :test 'equal)) ; instance -> groundings, newest first
         (seen (make-hash-table :test 'equal)))      ; (instance . grounding) -> T

@@ -11,10 +11,15 @@
 ;;;   :UNSTRATIFIED-NEGATION) stratification-check rules;
 ;;; - check rule kinds against BACKEND-FEATURES;
 ;;; - validate facts (ground atoms) and patterns, and drop duplicates;
-;;; - handle :ASSUME (as an UPDATE, the call, and the reverse UPDATE);
+;;; - check :ASSUME facts and read the call from BACKEND-ASSUME's state;
 ;;; - sort and deduplicate everything returned to the caller, and apply
 ;;;   :LIMIT;
 ;;; - establish USE-VALUE for budgets.
+;;;
+;;; Threads: the read GFs (BACKEND-QUERY, BACKEND-EXPLAIN, BACKEND-FACTS,
+;;; BACKEND-BASE-FACTS) and BACKEND-ASSUME must be safe to run on one STATE
+;;; from many threads at once while no mutating GF runs on it. They may fill
+;;; a cache only when a concurrent reader can never see it half-built.
 ;;;
 ;;; Transactions: when a mutating GF (BACKEND-ADD-RULES, BACKEND-UPDATE,
 ;;; BACKEND-TICK) exits non-locally (a USE-VALUE for a budget, any unwind),
@@ -84,3 +89,32 @@ RELATION is NIL. Any order."))
 
 (defgeneric backend-base-facts (backend state)
   (:documentation "The base facts of STATE. Any order."))
+
+(defgeneric backend-assume (backend state rules facts meter)
+  (:documentation "A state whose base facts are STATE's plus FACTS (distinct
+ground atoms, some of them perhaps base facts already) and whose model
+follows, for :ASSUME. The protocol only reads it (the read GFs) and then
+drops it. STATE must not change, and other threads may be reading STATE
+meanwhile. RULES are the program's rules (the ones STATE holds). Charge
+deriving the consequences of FACTS to METER. May return STATE itself when
+FACTS are all base facts already.
+
+The default method builds a fresh state: BACKEND-MAKE-STATE,
+BACKEND-ADD-RULES of RULES and BACKEND-UPDATE of STATE's base facts on an
+unlimited meter, then BACKEND-UPDATE of FACTS on METER. A backend overrides
+it with something cheaper, such as an overlay over STATE.")
+  (:method ((backend logic-backend) state rules facts meter)
+    (let* ((base (backend-base-facts backend state))
+           (known (let ((h (make-hash-table :test 'equal)))
+                    (dolist (f base h) (setf (gethash f h) t))))
+           (new (remove-if (lambda (f) (gethash f known)) facts)))
+      (if (null new)
+          state
+          (let ((fresh (backend-make-state backend))
+                (setup (make-budget-meter :unlimited :update)))
+            (when rules
+              (backend-add-rules backend fresh rules setup))
+            (when base
+              (backend-update backend fresh (%dedupe base) '() setup))
+            (backend-update backend fresh new '() meter)
+            fresh)))))

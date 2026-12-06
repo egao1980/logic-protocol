@@ -37,6 +37,7 @@
    #:logic-backend #:*logic-backend* #:backend-name #:backend-features
    #:backend-make-state #:backend-add-rules #:backend-update #:backend-query
    #:backend-explain #:backend-tick #:backend-facts #:backend-base-facts
+   #:backend-assume
    ;; programs (program.lisp)
    #:program #:make-program #:program-backend #:program-state #:program-rules #:program-time
    #:add-rule #:add-rules #:assert-fact #:retract-fact #:update
