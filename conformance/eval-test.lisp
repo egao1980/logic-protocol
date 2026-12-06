@@ -10,13 +10,15 @@
                '((path 1 2) (path 1 3) (path 1 4) (path 2 3) (path 2 4) (path 3 4))))
     (ok (equal (model p)
                '((edge 1 2) (edge 2 3) (edge 3 4)
-                 (path 1 2) (path 1 3) (path 1 4) (path 2 3) (path 2 4) (path 3 4))))))
+                 (path 1 2) (path 1 3) (path 1 4) (path 2 3) (path 2 4) (path 3 4))))
+    (ok (check-model p))))
 
 (deftest closure-cycle
   (let ((p (make-test-program :rules (closure-rules)
                               :facts '((edge 1 2) (edge 2 3) (edge 3 1)))))
     (ok (equal (program-facts p :relation 'path)
-               (loop for a from 1 to 3 nconc (loop for b from 1 to 3 collect (list 'path a b)))))))
+               (loop for a from 1 to 3 nconc (loop for b from 1 to 3 collect (list 'path a b)))))
+    (ok (check-model p))))
 
 (deftest-parametrize closure-random
     ((kind seed)
@@ -27,7 +29,8 @@
          (edges (random-edges rng 12 20))
          (p (make-test-program :rules (closure-rules kind) :facts edges)))
     (ok (equal (program-facts p :relation 'path) (oracle-closure edges)))
-    (ok (equal (program-facts p :relation 'edge) (sort-facts edges)))))
+    (ok (equal (program-facts p :relation 'edge) (sort-facts edges)))
+    (ok (check-model p))))
 
 (defparameter *family*
   ;; (parent CHILD PARENT): a has b, c; b has d, e; c has f; f has g.
@@ -41,7 +44,8 @@
                (sort-facts
                 (append (mapcar (lambda (x) (list 'sg x x)) '(:a :b :c :d :e :f :g))
                         '((sg :b :c) (sg :c :b)
-                          (sg :d :e) (sg :e :d) (sg :d :f) (sg :f :d) (sg :e :f) (sg :f :e))))))))
+                          (sg :d :e) (sg :e :d) (sg :d :f) (sg :f :d) (sg :e :f) (sg :f :e))))))
+    (ok (check-model p))))
 
 (deftest-parametrize same-generation-random
     ((seed) (11) (12) (13))
@@ -63,7 +67,8 @@
                  (sort-facts (loop for a from 1 to n
                                    nconc (loop for b from 1 to n
                                                when (= (aref depth a) (aref depth b))
-                                                 collect (list 'sg a b)))))))))
+                                                 collect (list 'sg a b))))))
+      (ok (check-model p)))))
 
 (deftest negation-unreachable
   (requiring (:stratified-negation)
@@ -72,7 +77,8 @@
                :rules *reach-rules*
                :facts (append edges '((start 1)) (loop for n from 1 to 5 collect (list 'node n))))))
       (ok (equal (program-facts p :relation 'unreach) '((unreach 4) (unreach 5))))
-      (ok (equal (program-facts p :relation 'reach) '((reach 1) (reach 2) (reach 3)))))))
+      (ok (equal (program-facts p :relation 'reach) '((reach 1) (reach 2) (reach 3))))
+      (ok (check-model p)))))
 
 (deftest-parametrize negation-random
     ((seed) (21) (22) (23) (24))
@@ -84,7 +90,8 @@
                :rules *reach-rules*
                :facts (append edges '((start 1)) (mapcar (lambda (n) (list 'node n)) nodes)))))
       (ok (equal (append (program-facts p :relation 'reach) (program-facts p :relation 'unreach))
-                 (oracle-reach edges '(1) nodes))))))
+                 (oracle-reach edges '(1) nodes)))
+      (ok (check-model p)))))
 
 (deftest negation-three-strata
   (requiring (:stratified-negation)
@@ -95,7 +102,8 @@
               :facts '((n 1) (n 2) (c0 1)))))
       (ok (equal (program-facts p :relation 'c) '((c 1))))
       (ok (equal (program-facts p :relation 'b) '((b 2))))
-      (ok (equal (program-facts p :relation 'a) '((a 1)))))))
+      (ok (equal (program-facts p :relation 'a) '((a 1))))
+      (ok (check-model p)))))
 
 (deftest negation-of-derived-zero-arity
   (requiring (:stratified-negation)
@@ -105,7 +113,8 @@
               :facts '((temp 25)))))
       (ok (equal (model p) '((calm) (temp 25))))
       (update p :assert '((temp 31)))
-      (ok (equal (model p) '((alarm) (temp 25) (temp 31)))))))
+      (ok (equal (model p) '((alarm) (temp 25) (temp 31))))
+      (ok (check-model p)))))
 
 (deftest-parametrize builtins
     ((literal holds)
@@ -128,7 +137,8 @@
     (ok (eq (and (holds-p p (list 'and '(one) literal)
                           :assume '((one)))
                  t)
-            holds))))
+            holds))
+    (ok (check-model p))))
 
 (deftest builtin-in-rule-body
   (let ((p (make-test-program
@@ -140,12 +150,14 @@
     (ok (equal (program-facts p :relation 'source) '((source "a.lisp"))))
     (ok (equal (program-facts p :relation 'big) '((big "c.txt"))))
     (ok (equal (program-facts p :relation 'alias)
-               '((alias "a.lisp" "a.lisp") (alias "c.txt" "c.txt") (alias "tmp/b.lisp" "tmp/b.lisp"))))))
+               '((alias "a.lisp" "a.lisp") (alias "c.txt" "c.txt") (alias "tmp/b.lisp" "tmp/b.lisp"))))
+    (ok (check-model p))))
 
 (deftest empty-body-rule
   (let ((p (make-test-program :rules '((rule (enabled :help))))))
     (ok (equal (model p) '((enabled :help))))
-    (ok (holds-p p '(enabled :help)))))
+    (ok (holds-p p '(enabled :help)))
+    (ok (check-model p))))
 
 (deftest constants-are-distinct
   (let ((p (make-test-program
@@ -153,11 +165,13 @@
             :facts '((user "Ann") (user "ann") (user :ann) (user ann) (user 1)))))
     (ok (= (length (program-facts p :relation 'known)) 5))
     (ok (holds-p p '(known "Ann")))
-    (ok (not (holds-p p '(known "ANN"))))))
+    (ok (not (holds-p p '(known "ANN"))))
+    (ok (check-model p))))
 
 (deftest rules-added-after-facts
   (let ((p (make-test-program :facts '((edge 1 2) (edge 2 3)))))
     (add-rules p (closure-rules))
     (ok (equal (program-facts p :relation 'path) '((path 1 2) (path 1 3) (path 2 3))))
     (add-rule p '(rule (twice ?x ?z) :- (path ?x ?y) (path ?y ?z)))
-    (ok (equal (program-facts p :relation 'twice) '((twice 1 3))))))
+    (ok (equal (program-facts p :relation 'twice) '((twice 1 3))))
+    (ok (check-model p))))

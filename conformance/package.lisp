@@ -14,6 +14,10 @@
 
 (defpackage #:logic-protocol/conformance
   (:use #:cl #:rove #:logic-protocol)
-  (:export #:make-test-program #:model #:scratch-model))
+  (:export #:make-test-program #:model #:scratch-model
+           ;; independent checker (check-model.lisp, logic-protocol#13)
+           #:check-model #:check-proof #:check-why-not #:check-delta #:check-tick
+           #:check-weak #:checked #:model-check-failure #:model-check-problems
+           #:model-check-program))
 
 (in-package #:logic-protocol/conformance)

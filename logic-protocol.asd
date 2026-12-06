@@ -1,5 +1,5 @@
 (defsystem "logic-protocol"
-  :version "0.4.1"
+  :version "0.5.0"
   :description "CLOS logic protocol for cl-stack: facts, rules, queries, incremental update, proofs (Track L)"
   :author "egao1980"
   :license "MIT"
@@ -38,12 +38,14 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "logic-protocol/conformance"
-  :description "Backend conformance suite: runs against *LOGIC-BACKEND* (see conformance/package.lisp)"
+  :description "Backend conformance suite: runs against *LOGIC-BACKEND* (see conformance/package.lisp); CHECK-MODEL, an independent model and proof checker"
   :depends-on ("logic-protocol" "rove" "bordeaux-threads")
   :pathname "conformance"
   :serial t
   :components ((:file "package")
                (:file "support")
+               (:file "check-model")
+               (:file "check-model-test")
                (:file "eval-test")
                (:file "query-test")
                (:file "delta-test")

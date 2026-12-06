@@ -48,7 +48,8 @@
     (let ((p (policy)))
       (ok (eq (decide p action resource context) effect))
       (ok (equal (model p) (scratch-model p)))
-      (ok (equal (program-base-facts p) (sort-facts *policy-data*)) "the request left no trace"))))
+      (ok (equal (program-base-facts p) (sort-facts *policy-data*)) "the request left no trace")
+      (ok (check-model p)))))
 
 (defun deciding-rule (proof)
   "The id of the first APPLIES fact under PROOF."
@@ -72,7 +73,8 @@
       (let ((w (explain p '(decision :permit)
                         :assume (request-facts "bash" "git status" '((mode :plan))))))
         (ok (typep w 'why-not))
-        (ok (equal (mapcar #'reason-literal (why-not-reasons w)) '((not (forbidden)))))))))
+        (ok (equal (mapcar #'reason-literal (why-not-reasons w)) '((not (forbidden))))))
+      (ok (check-model p)))))
 
 (deftest policy-many-requests
   ;; One program, many tool calls: answers stay right and the program is
@@ -92,7 +94,8 @@
                (want (cdr (assoc '?e (first (query fresh '(decision ?e)))))))
           (unless (eq (decide p action resource context) want)
             (ok nil (format nil "~S ~S ~S" action resource context)))))
-      (ok (equal (program-base-facts p) (sort-facts *policy-data*))))))
+      (ok (equal (program-base-facts p) (sort-facts *policy-data*)))
+      (ok (check-model p)))))
 
 (deftest policy-rule-changes-are-incremental
   (requiring (:stratified-negation)
@@ -103,4 +106,5 @@
       (assert-fact p '(forbid-rule "w2" "write" "notes*"))
       (ok (eq (decide p "write" "notes.md") :forbid))
       (retract-fact p '(forbid-rule "w2" "write" "notes*"))
-      (ok (eq (decide p "write" "notes.md") :permit)))))
+      (ok (eq (decide p "write" "notes.md") :permit))
+      (ok (check-model p)))))

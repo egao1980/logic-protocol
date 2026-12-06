@@ -19,9 +19,28 @@ No backend inside. The default is [logic-backend-datalog](https://github.com/ega
 |--------|------|
 | `logic-protocol` | the protocol |
 | `logic-protocol/tests` | protocol tests on a mock backend (checks, restarts, migration, normalization, budgets) |
-| `logic-protocol/conformance` | the backend conformance suite: runs against `*logic-backend*`, skips what a backend's `backend-features` lack. Every backend (Datalog now, ASP in L5, Prolog in L6) runs it from its own test-op |
+| `logic-protocol/conformance` | the backend conformance suite: runs against `*logic-backend*`, skips what a backend's `backend-features` lack. Every backend (Datalog now, ASP in L5, Prolog in L6) runs it from its own test-op. Every test that builds a program ends with `check-model` |
 
 Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/logic.md).
+
+## Checking a model (`check-model`, 0.5)
+
+`logic-protocol/conformance` has a checker that shares no code with any backend. It reads a program through the front functions and evaluates rule bodies and built-ins itself, with a naive nested loop.
+
+```lisp
+(check-model program)            ; T, or signals MODEL-CHECK-FAILURE
+(check-model program :model (cons '(path 4 1) (program-facts program)))
+;; => MODEL-CHECK-FAILURE: ((:UNSUPPORTED :FACT (PATH 4 1) …))
+```
+
+- closed: no `:normal` rule instance has a true body and a head outside the model, stratum by stratum (order from `stratify`); negation reads lower strata;
+- supported: every fact has a valid `explain` proof (right rule instance, premises in the model, negations false, built-ins true, bindings in rule order, finite, no fact below itself);
+- why-not: for a sample of absent facts, one reason per matching rule, each naming the first literal whose body prefix has no solution;
+- `check-proof`, `check-why-not`: one proof or trace against a model;
+- `check-delta delta before after`, `check-tick before-model after-base rules`, `check-weak program rules instances`;
+- `(checked program form)`: run a write and check its delta, the new model and, after `tick`, the new base facts.
+
+Problems come back as `model-check-problems`, a list of `(KIND . PLIST)`. Not covered yet: the ASP stable-model check and the `logic-protocol/sat` grounding check (logic-protocol#13 follow-up).
 
 ## License
 
@@ -29,6 +48,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Changes
 
+- 0.5.0: `check-model` in `logic-protocol/conformance` (logic-protocol#13): an independent model, proof and why-not checker, plus `check-proof`, `check-why-not`, `check-delta`, `check-tick`, `check-weak`, `checked` and the condition `model-check-failure`. Every conformance test that builds a program ends with `check-model`; the incremental, delta and time-step suites check each write with `checked`. Planted wrong models (extra fact, missing fact, cyclic proof, false reason, wrong delta) are refused.
 - 0.4.1: conformance test `concurrent-assume-negation`: 8 threads of `:assume` reads through `not` (logic-backend-datalog#11).
 - 0.4.0: `add-rules` stratifies the batch once (was once per rule, quadratic); `%strata` linear. Errors name reserved relation names (`next`, `choice`, `weak`, …), new `+reserved-relation-names+`. `explain :depth`, `truncate-proof`, `proof-rules`, `proof-truncated-p`; proof summaries walk shared subproofs once. Per-rule checks of a batch now all run before its stratification check.
 - 0.3.0: `:assume` no longer writes the program. New GF `backend-assume` (default method rebuilds a fresh state); the thread contract is in the header of `src/program.lisp`. Conformance: `concurrency-test` (8 threads x 200 calls on one program). Tests depend on `bordeaux-threads`.

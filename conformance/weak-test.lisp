@@ -46,7 +46,8 @@
                      (append *weak-graph-rules* '((rule (marked ?x) :- (cyclic ?x)))))
               "DROP-RULE leaves the weak rule out and keeps the rest")
           (ok (equal (program-facts p :relation 'marked) '((marked 1) (marked 2) (marked 3))))
-          (ok (null (fact-difference before (model p))) "the model only grew")))))
+          (ok (null (fact-difference before (model p))) "the model only grew")))
+    (ok (check-model p))))
 
 (deftest weak-instances-over-the-model
   (let* ((p (weak-graph-program))
@@ -63,9 +64,11 @@
                               (((reach 3 4) (cost 4 2) (/= 3 4)))
                               (((reach 2 1) (cost 1 5) (/= 2 1)))
                               (((reach 3 1) (cost 1 5) (/= 3 1))))))
-      (ok (equal (weak-cost instances) '((1 . 16) (0 . 3)))))
+      (ok (equal (weak-cost instances) '((1 . 16) (0 . 3))))
+      (ok (check-weak p (list *weak-cyclic* *weak-reach-cost*) instances :groundings groundings)))
     (ok (equal (program-rules p) rules-before) "the weak rules are not added")
-    (ok (equal (model p) model-before))))
+    (ok (equal (model p) model-before))
+    (ok (check-model p))))
 
 (deftest weak-instances-with-negation
   (requiring (:stratified-negation)
@@ -77,7 +80,10 @@
                                (3 0 4) (3 0 5)
                                (5 1 2 1) (5 1 3 1))))
         (ok (equal (nth 6 groundings) '(((node 4) (not (cyclic 4))))))
-        (ok (equal (weak-cost instances) '((1 . 16) (0 . 9))))))))
+        (ok (equal (weak-cost instances) '((1 . 16) (0 . 9))))
+        (ok (check-weak p (list *weak-cyclic* *weak-reach-cost* *weak-acyclic*) instances
+                        :groundings groundings)))
+      (ok (check-model p)))))
 
 (deftest weak-instances-assume
   (requiring (:stratified-negation)
@@ -91,5 +97,11 @@
                                (3 0 5)
                                (5 1 2 1) (5 1 3 1) (5 1 4 1))))
         (ok (equal (car (last groundings)) '(((reach 4 1) (cost 1 5) (/= 4 1)))))
-        (ok (equal (weak-cost instances) '((1 . 21) (0 . 7)))))
-      (ok (equal (model p) model-before) "the assumption is withdrawn"))))
+        (ok (equal (weak-cost instances) '((1 . 21) (0 . 7))))
+        (ok (check-weak p (list *weak-cyclic* *weak-reach-cost* *weak-acyclic*) instances
+                        :groundings groundings
+                        :model (model (make-test-program
+                                       :rules *weak-graph-rules*
+                                       :facts (cons '(edge 4 1) *weak-graph-facts*))))))
+      (ok (equal (model p) model-before) "the assumption is withdrawn")
+      (ok (check-model p)))))
