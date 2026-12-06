@@ -3,7 +3,8 @@
 ;;; Property: incremental maintenance equals recomputation from scratch.
 ;;; Random assert / retract sequences; after every UPDATE the model equals a
 ;;; fresh program's model on the same rules and base facts, and the delta is
-;;; exactly the difference of the models before and after.
+;;; exactly the difference of the models before and after. Every step also
+;;; goes through CHECKED: CHECK-MODEL on the new state, delta = new - old.
 
 (defparameter *mixed-rules*
   (append (closure-rules)
@@ -45,7 +46,7 @@ first failing step."
           do (multiple-value-bind (assert retract)
                  (random-update rng nodes (program-facts p :relation 'edge))
                (let* ((before (model p))
-                      (delta (update p :assert assert :retract retract :budget :unlimited))
+                      (delta (checked p (update p :assert assert :retract retract :budget :unlimited)))
                       (after (model p))
                       (scratch (scratch-model p)))
                  (unless (equal after scratch)
@@ -83,11 +84,12 @@ first failing step."
                                                 (program-kind-fixed-facts :mixed 8)))))
       (loop for form in *mixed-rules*
             do (let* ((before (model p))
-                      (delta (add-rule p form :budget :unlimited))
+                      (delta (checked p (add-rule p form :budget :unlimited)))
                       (after (model p)))
                  (ok (equal after (scratch-model p)))
                  (ok (equal (delta-added delta) (fact-difference after before)))
-                 (ok (equal (delta-removed delta) (fact-difference before after))))))))
+                 (ok (equal (delta-removed delta) (fact-difference before after)))))
+      (ok (check-model p)))))
 
 (deftest incremental-big-batch
   ;; Everything retracted at once, then re-asserted.
@@ -95,9 +97,10 @@ first failing step."
          (edges (sort-facts (random-edges rng 10 25)))
          (p (make-test-program :rules (closure-rules :left) :facts edges))
          (full (model p)))
-    (let ((d (update p :retract edges)))
+    (let ((d (checked p (update p :retract edges))))
       (ok (null (model p)))
       (ok (equal (delta-removed d) full)))
-    (let ((d (update p :assert edges)))
+    (let ((d (checked p (update p :assert edges))))
       (ok (equal (model p) full))
-      (ok (equal (delta-added d) full)))))
+      (ok (equal (delta-added d) full)))
+    (ok (check-model p))))

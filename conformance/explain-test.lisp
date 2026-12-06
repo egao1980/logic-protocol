@@ -13,7 +13,8 @@
     (ok (proof-base-p proof))
     (ok (equal (proof-fact proof) '(edge 1 2)))
     (ok (= (proof-height proof) 0))
-    (ok (null (proof-premises proof)))))
+    (ok (null (proof-premises proof)))
+    (ok (check-model p))))
 
 (deftest explain-derived-fact
   (let* ((p (closure-program '(edge 1 2) '(edge 2 3)))
@@ -27,18 +28,21 @@
                    nil nil ((?x . 2) (?y . 3))))
                  nil nil ((?x . 1) (?z . 3) (?y . 2)))))
     (ok (= (proof-height proof) 2))
-    (ok (equal (proof-base-facts proof) '((edge 1 2) (edge 2 3))))))
+    (ok (equal (proof-base-facts proof) '((edge 1 2) (edge 2 3))))
+    (ok (check-model p))))
 
 (deftest explain-least-height
   (let* ((p (closure-program '(edge 1 2) '(edge 2 3) '(edge 3 4) '(edge 1 4)))
          (proof (explain p '(path 1 4))))
     (ok (equal (rule-form (proof-rule proof)) *path-1*))
     (ok (= (proof-height proof) 1))
-    (ok (equal (proof-base-facts proof) '((edge 1 4))))))
+    (ok (equal (proof-base-facts proof) '((edge 1 4))))
+    (ok (check-model p))))
 
 (deftest explain-base-beats-derivation
   (let* ((p (closure-program '(edge 1 2) '(edge 2 3) '(path 1 3))))
-    (ok (proof-base-p (explain p '(path 1 3))))))
+    (ok (proof-base-p (explain p '(path 1 3))))
+    (ok (check-model p))))
 
 (deftest explain-tie-breaks
   (let ((p (make-test-program
@@ -51,7 +55,8 @@
         "same height: the rule added first")
     (ok (equal (mapcar #'proof-fact (proof-premises (explain p '(has-friend :ann))))
                '((friend :ann 7)))
-        "same rule: the smallest premise list by FACT<")))
+        "same rule: the smallest premise list by FACT<")
+    (ok (check-model p))))
 
 (deftest explain-negation-and-builtins
   (requiring (:stratified-negation)
@@ -65,7 +70,8 @@
       (ok (equal (proof-negated unreach) '((reach 4))))
       (ok (equal (proof-bindings unreach) '((?x . 4))))
       (ok (equal (proof-builtins valid) '((glob "*@*.*" "a@b.c"))))
-      (ok (equal (proof-bindings valid) '((?v . "a@b.c")))))))
+      (ok (equal (proof-bindings valid) '((?v . "a@b.c"))))
+      (ok (check-model p)))))
 
 (deftest why-not-first-failing-literal
   (let* ((p (closure-program '(edge 1 2) '(edge 2 3)))
@@ -79,13 +85,15 @@
                  (,*path-2* (path ?y 9) 1))))
     (let ((w3 (explain p '(path 3 1))))
       (ok (equal (mapcar #'reason-literal (why-not-reasons w3))
-                 '((edge 3 1) (edge 3 ?y)))))))
+                 '((edge 3 1) (edge 3 ?y)))))
+    (ok (check-model p))))
 
 (deftest why-not-no-candidates
   (let* ((p (closure-program '(edge 1 2)))
          (w (explain p '(edge 2 1))))
     (ok (typep w 'why-not))
-    (ok (null (why-not-reasons w))))
+    (ok (null (why-not-reasons w)))
+    (ok (check-model p)))
   (let ((w (explain (make-test-program) '(anything))))
     (ok (null (why-not-reasons w)))))
 
@@ -93,7 +101,8 @@
   (let* ((p (make-test-program :rules '((rule (same ?x ?x) :- (n ?x))) :facts '((n 1))))
          (w (explain p '(same 1 2))))
     (ok (null (why-not-reasons w)) "(same ?x ?x) does not unify with (same 1 2)")
-    (ok (typep (explain p '(same 1 1)) 'proof))))
+    (ok (typep (explain p '(same 1 1)) 'proof))
+    (ok (check-model p))))
 
 (deftest-parametrize proofs-bottom-out-in-base-facts
     ((seed) (31) (32) (33))
@@ -111,14 +120,16 @@
                (loop for a from 1 to 8
                      nconc (loop for b from 1 to 8
                                  for f = (list 'path a b)
-                                 unless (holds-p p f) collect f))))))
+                                 unless (holds-p p f) collect f))))
+    (ok (check-model p))))
 
 (deftest explain-with-assumption
   (let ((p (closure-program '(edge 1 2))))
     (let ((proof (explain p '(path 1 3) :assume '((edge 2 3)))))
       (ok (typep proof 'proof))
       (ok (equal (proof-base-facts proof) '((edge 1 2) (edge 2 3)))))
-    (ok (typep (explain p '(path 1 3)) 'why-not))))
+    (ok (typep (explain p '(path 1 3)) 'why-not))
+    (ok (check-model p))))
 
 (deftest explain-deep-recursion-summaries
   ;; logic-protocol#8: a proof as deep as a long linear recursion.
@@ -133,4 +144,5 @@
     (ok (proof-truncated-p (second (proof-premises (second (proof-premises cut))))))
     (ok (equal (proof-fact (second (proof-premises (second (proof-premises cut)))))
                (list 'path 3 n)))
-    (ok (proof-base-p (explain p '(edge 1 2) :depth 0)) "a base proof is never cut")))
+    (ok (proof-base-p (explain p '(edge 1 2) :depth 0)) "a base proof is never cut")
+    (ok (check-model p))))

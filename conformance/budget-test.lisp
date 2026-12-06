@@ -17,7 +17,8 @@
             (and (eq (logic-error-operation c) :update)
                  (> (logic-error-steps c) 100)
                  (eq (logic-error-program c) p)))))
-    (ok (null (model p)) "an abandoned update leaves nothing behind")))
+    (ok (null (model p)) "an abandoned update leaves nothing behind")
+    (ok (check-model p))))
 
 (deftest budget-update-offers-restarts
   (let ((p (make-test-program :rules (closure-rules))))
@@ -27,7 +28,8 @@
                              (throw 'restarts
                                (and (find-restart 'continue c) (find-restart 'use-value c) t)))))
             (update p :assert (chain-edges 60) :budget 100)
-            nil)))))
+            nil)))
+    (ok (check-model p))))
 
 (deftest budget-continue-finishes
   (let* ((p (make-test-program :rules (closure-rules)))
@@ -38,7 +40,8 @@
     (ok (> signalled 0))
     (ok (= (length (program-facts p :relation 'path)) (chain-closure-size 60)))
     (ok (equal (model p) (scratch-model p)))
-    (ok (equal (delta-added delta) (model p)))))
+    (ok (equal (delta-added delta) (model p)))
+    (ok (check-model p))))
 
 (deftest budget-use-value-rolls-back
   (let ((p (make-test-program :rules (closure-rules) :facts '((edge 100 101)))))
@@ -50,7 +53,8 @@
       (ok (equal (program-base-facts p) '((edge 100 101)))))
     (ok (equal (delta-added (assert-fact p '(edge 101 102)))
                '((edge 101 102) (path 100 102) (path 101 102)))
-        "the program still works incrementally afterwards")))
+        "the program still works incrementally afterwards")
+    (ok (check-model p))))
 
 (deftest budget-add-rules
   (let ((p (make-test-program :facts (chain-edges 60))))
@@ -59,7 +63,8 @@
               (add-rules p (closure-rules) :budget 50))
             :stopped))
     (ok (null (program-rules p)))
-    (ok (equal (model p) (sort-facts (chain-edges 60))))))
+    (ok (equal (model p) (sort-facts (chain-edges 60))))
+    (ok (check-model p))))
 
 (deftest budget-query-partial
   (let* ((p (make-test-program :rules (closure-rules) :facts (chain-edges 30)))
@@ -76,13 +81,15 @@
           "in the answer's order"))
     (let ((answers (handler-bind ((logic-budget-exceeded #'continue))
                      (query p '(path ?x ?y) :budget 10))))
-      (ok (equal answers full)))))
+      (ok (equal answers full)))
+    (ok (check-model p))))
 
 (deftest budget-small-program-fits
   (let ((p (make-test-program :rules (closure-rules))))
     (update p :assert (chain-edges 5) :budget 1000)
     (ok (= (length (program-facts p :relation 'path)) 10))
-    (ok (holds-p p '(path 1 5) :budget 1000))))
+    (ok (holds-p p '(path 1 5) :budget 1000))
+    (ok (check-model p))))
 
 (deftest budget-tick
   (requiring (:time-step)
@@ -98,4 +105,5 @@
                   (tick p :budget 20))
                 :stopped))
         (ok (= (program-time p) 0) "an abandoned tick does not advance time")
-        (ok (equal (model p) before))))))
+        (ok (equal (model p) before)))
+      (ok (check-model p)))))

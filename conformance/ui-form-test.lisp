@@ -24,7 +24,8 @@
       (ok (null (model p)))
       (ok (typep w 'why-not))
       (ok (equal (mapcar (lambda (r) (list (reason-literal r) (reason-index r))) (why-not-reasons w))
-                 '(((valid :email) 0)))))))
+                 '(((valid :email) 0))))
+      (ok (check-model p)))))
 
 (deftest form-deltas
   (requiring (:stratified-negation)
@@ -46,7 +47,8 @@
         (ok (equal (delta-relations d) '(blocked enabled filled invalid required value visible))))
       (delta-is (assert-fact p '(value :company "ACME"))
                 '((enabled :submit) (filled :company) (value :company "ACME"))
-                '((blocked) (invalid :company))))))
+                '((blocked) (invalid :company)))
+      (ok (check-model p)))))
 
 (deftest form-delta-sorted
   ;; The same as the last step above, as one sorted list.
@@ -57,7 +59,8 @@
       (let ((d (update p :assert '((value :country "DE")))))
         (ok (equal (delta-added d)
                    '((blocked) (filled :country) (invalid :vat) (required :vat) (value :country "DE"))))
-        (ok (equal (delta-removed d) '((enabled :submit))))))))
+        (ok (equal (delta-removed d) '((enabled :submit)))))
+      (ok (check-model p)))))
 
 (deftest form-edit-a-field
   (requiring (:stratified-negation)
@@ -70,7 +73,8 @@
                 '((enabled :submit) (valid :email) (value :email "ann@example.com")))
       (delta-is (update p :retract '((value :email "ann")) :assert '((value :email "")))
                 '((value :email ""))
-                '((filled :email) (value :email "ann"))))))
+                '((filled :email) (value :email "ann")))
+      (ok (check-model p)))))
 
 (deftest form-explains-enabled
   (requiring (:stratified-negation)
@@ -79,7 +83,8 @@
       (let ((proof (explain p '(enabled :submit))))
         (ok (equal (mapcar #'proof-fact (proof-premises proof)) '((valid :email) (checked :terms))))
         (ok (equal (proof-negated proof) '((blocked))))
-        (ok (equal (proof-base-facts proof) '((checked :terms) (value :email "ann@example.com"))))))))
+        (ok (equal (proof-base-facts proof) '((checked :terms) (value :email "ann@example.com")))))
+      (ok (check-model p)))))
 
 (deftest form-hidden-field-not-required
   (requiring (:stratified-negation)
@@ -87,4 +92,5 @@
       (update p :assert '((value :account-type "personal")))
       (ok (not (holds-p p '(visible :company))))
       (ok (not (holds-p p '(required ?f))))
-      (ok (null (query p '(invalid ?f)))))))
+      (ok (null (query p '(invalid ?f))))
+      (ok (check-model p)))))

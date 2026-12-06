@@ -58,7 +58,8 @@ or of the error it signalled."
           (format nil "~D threads x ~D requests, wrong answers per thread: ~S"
                   *threads* *calls-per-thread* results))
       (ok (equal (model p) model) "the program is unchanged")
-      (ok (equal (program-base-facts p) (sort-facts *policy-data*))))))
+      (ok (equal (program-base-facts p) (sort-facts *policy-data*)))
+      (ok (check-model p)))))
 
 (deftest concurrent-assume-recursion
   ;; Each thread assumes a different edge; the closure under it differs per
@@ -83,7 +84,8 @@ or of the error it signalled."
     (ok (all-zero-p results)
         (format nil "~D threads x ~D queries, wrong answers per thread: ~S"
                 *threads* *calls-per-thread* results))
-    (ok (equal (model p) model) "the program is unchanged")))
+    (ok (equal (model p) model) "the program is unchanged")
+    (ok (check-model p))))
 
 (deftest concurrent-assume-negation
   ;; logic-backend-datalog#11: each call assumes one edge that makes one
@@ -121,4 +123,5 @@ or of the error it signalled."
       (ok (all-zero-p results)
           (format nil "~D threads x ~D calls, wrong answers per thread: ~S"
                   *threads* *calls-per-thread* results))
-      (ok (equal (model p) model) "the program is unchanged"))))
+      (ok (equal (model p) model) "the program is unchanged")
+      (ok (check-model p)))))
