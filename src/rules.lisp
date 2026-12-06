@@ -22,10 +22,19 @@
 ;;; (BUILTIN-LITERAL-P), or (not X) where X is an atom or a built-in. NEXT,
 ;;; CHOICE and WEAK appear only in heads (WEAK is a reserved name, so (weak …)
 ;;; is never an atom). Anything else signals LOGIC-SYNTAX-ERROR with FORM = the
-;;; whole rule form and a REASON string. The datalog backend supports :NORMAL
-;;; and :NEXT; :CONSTRAINT, :CHOICE and :WEAK are parsed so that an ASP backend
-;;; (L5) fits, and ADD-RULE signals LOGIC-UNSUPPORTED-RULE on a backend that
-;;; lacks them.
+;;; whole rule form and a REASON string.
+;;;
+;;; Reserved relation names (+RESERVED-RELATION-NAMES+, by SYMBOL-NAME in any
+;;; package): NEXT, CHOICE, WEAK, NOT, AND, RULE and the built-ins =, /=, <,
+;;; <=, >, >=, GLOB, PREFIX. (next ?d ?e) is not an atom, so a relation
+;;; named NEXT (a day successor, say) must be renamed. When a rule, fact or
+;;; pattern fails because of one, the REASON names it: "NEXT is a reserved
+;;; name, for time-step heads: (rule (next ATOM) :- …); a relation needs
+;;; another name".
+;;;
+;;; The datalog backend supports :NORMAL and :NEXT; :CONSTRAINT, :CHOICE and
+;;; :WEAK are parsed so that an ASP backend (L5) fits, and ADD-RULE signals
+;;; LOGIC-UNSUPPORTED-RULE on a backend that lacks them.
 ;;;
 ;;; Weak constraints (since 0.2.0). (rule (weak COST TERM...) :- LIT...) is
 ;;; clingo's  :~ LIT, ... . [W@L, TERM, ...]  : every instance of the body
@@ -169,7 +178,9 @@ caller's plist without those keys (see the file header).")
             (t (fail "a rule has exactly one head before :-")))
       (dolist (lit body)
         (unless (body-literal-p lit)
-          (fail (format nil "~S is not a body literal (atom, built-in or (not …))" lit))))
+          (fail (%with-hint
+                 (format nil "~S is not a body literal (atom, built-in or (not …))" lit)
+                 (if (and (not-literal-p lit) (consp (cdr lit))) (second lit) lit)))))
       (multiple-value-bind (kind head bounds)
           (cond ((null pos) (if (logic-atom-p head-form)
                                 (values :normal head-form nil)
@@ -181,20 +192,20 @@ caller's plist without those keys (see the file header).")
           (cond ((and (consp head-form) (proper-list-p head-form)
                       (named-p (car head-form) "NEXT"))
                  (unless (and (= (length head-form) 2) (logic-atom-p (second head-form)))
-                   (fail "(next ATOM) takes exactly one atom"))
+                   (fail (%with-hint "(next ATOM) takes exactly one atom" head-form)))
                  (setf kind :next head (second head-form)))
                 ((and (consp head-form) (proper-list-p head-form)
                       (named-p (car head-form) "CHOICE"))
                  (destructuring-bind (&optional lo hi &rest atoms) (cdr head-form)
                    (unless (and (typep lo '(or null integer)) (typep hi '(or null integer)))
-                     (fail "choice bounds must be integers or NIL"))
+                     (fail (%with-hint "choice bounds must be integers or NIL" head-form)))
                    (unless (and atoms (every #'logic-atom-p atoms))
-                     (fail "(choice LO HI ATOM...) needs at least one atom"))
+                     (fail (%with-hint "(choice LO HI ATOM...) needs at least one atom" head-form)))
                    (setf kind :choice head atoms bounds (cons lo hi))))
                 ((and (consp head-form) (named-p (car head-form) "WEAK"))
                  (return-from %parse-rule
                    (%parse-weak-rule form head-form body name properties program)))
-                (t (fail (format nil "~S is not a rule head" head-form)))))
+                (t (fail (%with-hint (format nil "~S is not a rule head" head-form) head-form)))))
         (make-instance 'rule :head head :body body :kind kind :choice-bounds bounds
                              :name name :properties properties :form form)))))
 
@@ -307,9 +318,11 @@ CYCLE the relations of that component sorted by TERM<."
 (defun %strata (rules)
   "STRATIFY without signalling: (values STRATA BAD-RULE CYCLE). BAD-RULE is
 NIL when RULES are stratifiable."
-  (let ((nodes '())
+  (let ((node-set (make-hash-table :test 'eq))
+        (nodes '())
         (edges '()))                    ; (FROM TO NEGATIVE RULE)
-    (flet ((node (r) (pushnew r nodes)))
+    ;; Linear in the rules: nodes in a hash set, not a list (logic-protocol#5).
+    (flet ((node (r) (setf (gethash r node-set) t)))
       (dolist (rule rules)
         (let ((heads (mapcar #'atom-relation (rule-head-atoms rule)))
               (edge-p (member (rule-kind rule) '(:normal :choice))))
@@ -321,7 +334,7 @@ NIL when RULES are stratifiable."
                 (when edge-p
                   (dolist (h heads)
                     (push (list (atom-relation atom) h negative rule) edges)))))))))
-    (setf nodes (sort nodes #'term<)
+    (setf nodes (sort (loop for r being the hash-keys of node-set collect r) #'term<)
           edges (nreverse edges))
     (let ((succ (make-hash-table :test 'eq))
           (index (make-hash-table :test 'eq))
@@ -331,7 +344,12 @@ NIL when RULES are stratifiable."
           (stack '())
           (counter 0)
           (components '()))             ; Tarjan emits sinks first
-      (dolist (e edges) (pushnew (second e) (gethash (first e) succ)))
+      (let ((seen (make-hash-table :test 'equal)))
+        (dolist (e edges)
+          (let ((key (cons (first e) (second e))))
+            (unless (gethash key seen)
+              (setf (gethash key seen) t)
+              (push (second e) (gethash (first e) succ))))))
       (labels ((visit (v)
                  (setf (gethash v index) counter (gethash v low) counter)
                  (incf counter)
@@ -355,15 +373,15 @@ NIL when RULES are stratifiable."
         (dolist (v nodes)
           (unless (gethash v index) (visit v))))
       ;; Negative edge inside a component: the first such rule in RULES.
-      (dolist (rule rules)
-        (dolist (e edges)
-          (when (and (eq (fourth e) rule) (third e)
-                     (eql (gethash (first e) component) (gethash (second e) component)))
-            (return-from %strata
-              (values nil rule
-                      (sort (copy-list (nth (- (length components) 1 (gethash (first e) component))
-                                            components))
-                            #'term<))))))
+      ;; EDGES are in rule order, so that is the rule of the first such edge.
+      (dolist (e edges)
+        (when (and (third e)
+                   (eql (gethash (first e) component) (gethash (second e) component)))
+          (return-from %strata
+            (values nil (fourth e)
+                    (sort (copy-list (nth (- (length components) 1 (gethash (first e) component))
+                                          components))
+                          #'term<)))))
       ;; Strata: components in topological order (reverse of emission).
       (let ((level (make-hash-table :test 'eq)) ; component id -> stratum
             (incoming (make-hash-table :test 'eq)))

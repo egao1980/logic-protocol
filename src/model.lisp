@@ -20,7 +20,13 @@
 ;;; (not ATOM) literals, in body order; BUILTINS the instantiated built-in
 ;;; literals (including (not BUILTIN)), in body order; BINDINGS the alist
 ;;; of every rule variable to its value, first-occurrence order in the rule
-;;; form.
+;;; form. TRUNCATED is T only on a node EXPLAIN :DEPTH (TRUNCATE-PROOF) cut:
+;;; a derived fact shown without its premises.
+;;;
+;;; A backend may share subproofs (EQ: one node per fact, however often it is
+;;; used; logic-backend-datalog does). PROOF-HEIGHT, PROOF-BASE-FACTS and
+;;; PROOF-RULES walk the distinct nodes, so a proof as deep as a long recursion is cheap to
+;;; summarize (logic-protocol#8).
 ;;;
 ;;; Which proof: a base fact always gets the base proof. Otherwise the proof
 ;;; of least height (base 0; derived 1 + the largest premise height, 1 when
@@ -68,7 +74,10 @@ them to the fragments it re-renders."
    (premises :initarg :premises :initform '() :reader proof-premises)
    (negated :initarg :negated :initform '() :reader proof-negated)
    (builtins :initarg :builtins :initform '() :reader proof-builtins)
-   (bindings :initarg :bindings :initform '() :reader proof-bindings)))
+   (bindings :initarg :bindings :initform '() :reader proof-bindings)
+   (truncated :initarg :truncated :initform nil :reader proof-truncated-p
+              :documentation "T on a node EXPLAIN :DEPTH cut: a derived fact
+whose premises are left out (PREMISES NIL; the other slots as usual).")))
 
 (defmethod print-object ((p proof) stream)
   (print-unreadable-object (p stream :type t)
@@ -78,21 +87,75 @@ them to the fragments it re-renders."
   "Is PROOF a base fact's proof?"
   (null (proof-rule proof)))
 
+(defun %walk-proof (proof fn)
+  "Call FN on each distinct node of PROOF (EQ; shared subproofs once),
+parents before premises, premises in order."
+  (let ((seen (make-hash-table :test 'eq)))
+    (labels ((walk (p)
+               (unless (gethash p seen)
+                 (setf (gethash p seen) t)
+                 (funcall fn p)
+                 (mapc #'walk (proof-premises p)))))
+      (walk proof))))
+
+(defun %proof-height (proof memo)
+  "PROOF-HEIGHT, the heights kept in MEMO (an EQ table)."
+  (or (gethash proof memo)
+      (setf (gethash proof memo)
+            (if (proof-base-p proof)
+                0
+                (1+ (reduce #'max (proof-premises proof)
+                            :key (lambda (p) (%proof-height p memo))
+                            :initial-value 0))))))
+
 (defun proof-height (proof)
-  "0 for a base proof; else 1 + the largest premise height (1 with none)."
-  (if (proof-base-p proof)
-      0
-      (1+ (reduce #'max (proof-premises proof) :key #'proof-height :initial-value 0))))
+  "0 for a base proof; else 1 + the largest premise height (1 with none,
+also for a truncated node). Linear in the distinct nodes."
+  (%proof-height proof (make-hash-table :test 'eq)))
 
 (defun proof-base-facts (proof)
-  "The base facts at the leaves of PROOF, each once, sorted by FACT<."
+  "The base facts at the leaves of PROOF, each once, sorted by FACT<. A
+truncated node's base facts are not known, so not listed."
   (let ((out '()))
-    (labels ((walk (p)
-               (if (proof-base-p p)
-                   (push (proof-fact p) out)
-                   (mapc #'walk (proof-premises p)))))
-      (walk proof))
+    (%walk-proof proof (lambda (p) (when (proof-base-p p) (push (proof-fact p) out))))
     (sort-facts out)))
+
+(defun proof-rules (proof)
+  "The distinct rules (EQ) PROOF applies, in the order a depth-first walk
+first meets them (the root's rule first). Their RULE-PROPERTIES carry what a
+caller cites (an :AUTHORITY, say). Linear in the distinct nodes."
+  (let ((out '()))
+    (%walk-proof proof (lambda (p)
+                         (let ((rule (proof-rule p)))
+                           (when (and rule (not (member rule out :test #'eq)))
+                             (push rule out)))))
+    (nreverse out)))
+
+(defun truncate-proof (proof depth)
+  "A copy of PROOF cut at DEPTH (a non-negative integer): nodes at depth
+DEPTH (the root is depth 0) that are derived become truncated (no
+premises, PROOF-TRUNCATED-P T). PROOF itself is unchanged; a proof no
+deeper than DEPTH comes back as it is."
+  (check-type depth (integer 0))
+  (let ((memo (make-hash-table :test 'equal))
+        (heights (make-hash-table :test 'eq)))
+    (labels ((cut (p d)
+               (cond ((or (proof-base-p p) (null (proof-premises p))) p)
+                     ((<= (%proof-height p heights) (- depth d)) p)
+                     (t (let ((key (cons p d)))
+                          (or (gethash key memo)
+                              (setf (gethash key memo)
+                                    (make-instance
+                                     'proof :fact (proof-fact p) :rule (proof-rule p)
+                                            :premises (if (>= d depth)
+                                                          '()
+                                                          (mapcar (lambda (q) (cut q (1+ d)))
+                                                                  (proof-premises p)))
+                                            :negated (proof-negated p)
+                                            :builtins (proof-builtins p)
+                                            :bindings (proof-bindings p)
+                                            :truncated (>= d depth)))))))))
+      (cut proof 0))))
 
 (defclass why-not ()
   ((fact :initarg :fact :reader why-not-fact)

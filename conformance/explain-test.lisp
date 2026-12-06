@@ -119,3 +119,18 @@
       (ok (typep proof 'proof))
       (ok (equal (proof-base-facts proof) '((edge 1 2) (edge 2 3)))))
     (ok (typep (explain p '(path 1 3)) 'why-not))))
+
+(deftest explain-deep-recursion-summaries
+  ;; logic-protocol#8: a proof as deep as a long linear recursion.
+  (let* ((n 300)
+         (p (apply #'closure-program (loop for i from 1 below n collect (list 'edge i (1+ i)))))
+         (full (explain p (list 'path 1 n)))
+         (cut (explain p (list 'path 1 n) :depth 2)))
+    (ok (= (proof-height full) (1- n)))
+    (ok (equal (mapcar #'rule-form (proof-rules full)) (list *path-2* *path-1*)))
+    (ok (= (length (proof-base-facts full)) (1- n)))
+    (ok (= (proof-height cut) 3))
+    (ok (proof-truncated-p (second (proof-premises (second (proof-premises cut))))))
+    (ok (equal (proof-fact (second (proof-premises (second (proof-premises cut)))))
+               (list 'path 3 n)))
+    (ok (proof-base-p (explain p '(edge 1 2) :depth 0)) "a base proof is never cut")))

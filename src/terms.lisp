@@ -28,6 +28,11 @@
 (defparameter +reserved-names+
   '("NOT" "NEXT" "CHOICE" "WEAK" "AND" "RULE" "=" "/=" "<" "<=" ">" ">=" "GLOB" "PREFIX"))
 
+(defparameter +reserved-relation-names+ (copy-list +reserved-names+)
+  "The names no relation may have (by SYMBOL-NAME, any package): a list of
+strings. A form such as (next ?d ?e) is never an atom; rules, facts and
+patterns that use one as a relation signal LOGIC-SYNTAX-ERROR naming it.")
+
 (defparameter +builtin-names+
   '("=" "/=" "<" "<=" ">" ">=" "GLOB" "PREFIX"))
 
@@ -36,6 +41,29 @@
 
 (defun reserved-name-p (x)
   (and (symbolp x) x (member (symbol-name x) +reserved-names+ :test #'string=) t))
+
+(defun %reserved-use (name)
+  "What the reserved NAME (a string) is for."
+  (cond ((string= name "NEXT") "time-step heads: (rule (next ATOM) :- …)")
+        ((string= name "CHOICE") "choice heads: (rule (choice LO HI ATOM…) :- …)")
+        ((string= name "WEAK") "weak-constraint heads: (rule (weak COST TERM…) :- …)")
+        ((string= name "NOT") "negation: (not ATOM)")
+        ((string= name "AND") "patterns: (and LIT…)")
+        ((string= name "RULE") "rule forms: (rule HEAD :- LIT…)")
+        (t (format nil "the built-in (~A A B)" name))))
+
+(defun %reserved-hint (x)
+  "When X is a list whose first element has a reserved name, a sentence
+naming it (for a LOGIC-SYNTAX-ERROR reason), else NIL."
+  (when (and (consp x) (reserved-name-p (car x)))
+    (let ((name (symbol-name (car x))))
+      (format nil "~A is a reserved name, for ~A; a relation needs another name" name
+              (%reserved-use name)))))
+
+(defun %with-hint (reason x)
+  "REASON, followed by X's reserved-name hint when it has one."
+  (let ((hint (%reserved-hint x)))
+    (if hint (format nil "~A (~A)" reason hint) reason)))
 
 (defun proper-list-p (x)
   (loop for tail = x then (cdr tail)

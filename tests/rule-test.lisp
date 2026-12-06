@@ -97,3 +97,54 @@
           (and (eq (logic-error-form c) form)
                (stringp (logic-error-reason c))
                (plusp (length (logic-error-reason c))))))))
+
+;;; Reserved relation names (#9)
+
+(defun syntax-reason (thunk)
+  "The REASON of the LOGIC-SYNTAX-ERROR THUNK signals, or NIL."
+  (handler-case (progn (funcall thunk) nil)
+    (logic-syntax-error (c) (logic-error-reason c))))
+
+(defun names-reserved-p (reason name)
+  (and reason (search (format nil "~A is a reserved name" name) reason) t))
+
+(deftest reserved-relation-names-are-listed
+  (ok (subsetp '("NEXT" "CHOICE" "WEAK" "NOT" "AND" "RULE" "GLOB" "PREFIX" "=")
+               +reserved-relation-names+ :test #'string=))
+  (ok (every (lambda (name) (not (logic-atom-p (list (intern name :keyword) 1))))
+             +reserved-relation-names+)))
+
+(deftest reserved-name-in-body-is-named
+  (let ((reason (syntax-reason
+                 (lambda () (parse-rule '(rule (q-in ?p ?e) :- (q-out ?p ?d) (next ?d ?e)))))))
+    (ok (names-reserved-p reason "NEXT"))
+    (ok (search "time-step heads" reason))
+    (ok (search "(NEXT ?D ?E) is not a body literal" reason) "the old message stays in front"))
+  (ok (names-reserved-p (syntax-reason (lambda () (parse-rule '(rule (p ?x) :- (q ?x) (not (choice ?x))))))
+                        "CHOICE"))
+  (ok (names-reserved-p (syntax-reason (lambda () (parse-rule '(rule (p ?x) :- (q ?x) (weak ?x)))))
+                        "WEAK"))
+  (ok (names-reserved-p (syntax-reason (lambda () (parse-rule '(rule (p ?x) :- (q ?x) (glob ?x)))))
+                        "GLOB")))
+
+(deftest reserved-name-in-head-is-named
+  (ok (names-reserved-p (syntax-reason (lambda () (parse-rule '(rule (next ?d ?e) :- (day ?d ?e)))))
+                        "NEXT"))
+  (ok (names-reserved-p (syntax-reason (lambda () (parse-rule '(rule (choice ?x) :- (day ?x)))))
+                        "CHOICE"))
+  (ok (names-reserved-p (syntax-reason (lambda () (parse-rule '(rule (and ?x) :- (day ?x)))))
+                        "AND")))
+
+(defun %reserved-free-reason ()
+  (let ((reason (syntax-reason (lambda () (parse-rule '(rule (p ?x) :- (q (f ?x))))))))
+    (and reason (search "reserved" reason))))
+
+(deftest reserved-name-in-fact-or-pattern-is-named
+  (let ((p (mock-program)))
+    (ok (names-reserved-p (syntax-reason (lambda () (update p :assert '((next 1 2))))) "NEXT"))
+    (ok (names-reserved-p (syntax-reason (lambda () (query p '(next ?a ?b))))
+                          "NEXT"))
+    (ok (names-reserved-p (syntax-reason (lambda () (query p '(and (day ?a) (next ?a ?b)))))
+                          "NEXT"))
+    (ok (names-reserved-p (syntax-reason (lambda () (explain p '(next 1 2)))) "NEXT"))
+    (ok (null (%reserved-free-reason)) "a reason without a reserved name has no hint")))

@@ -75,7 +75,8 @@ them without duplicates."
     (error 'logic-syntax-error :form facts :reason "expected a list of facts" :program program))
   (dolist (f facts)
     (unless (ground-atom-p f)
-      (error 'logic-syntax-error :form f :reason "a fact is a ground atom" :program program)))
+      (error 'logic-syntax-error :form f :reason (%with-hint "a fact is a ground atom" f)
+                                 :program program)))
   (%dedupe facts))
 
 (defun %rule-feature (backend rule)
@@ -94,9 +95,9 @@ first (:WEAK needs :WEAK-CONSTRAINTS), then negation."
                (lacks :unstratified-negation)
                :stratified-negation)))))
 
-(defun %check-rule (program backend item earlier)
-  "Run ADD-RULES' checks on ITEM (a form or a RULE) in order; return the RULE.
-EARLIER is the rules it is stratified with."
+(defun %check-rule (program backend item)
+  "Run ADD-RULES' per-rule checks on ITEM (a form or a RULE) in order: parse,
+feature, safety. Return the RULE."
   (let ((rule (if (typep item 'rule) item (%parse-rule item nil nil program))))
     (let ((feature (%rule-feature backend rule)))
       (when feature
@@ -106,12 +107,24 @@ EARLIER is the rules it is stratified with."
       (when unsafe
         (error 'logic-unsafe-rule :rule rule :form (rule-form rule) :variables unsafe
                                   :program program)))
-    (unless (member :unstratified-negation (backend-features backend))
-      (multiple-value-bind (strata bad cycle) (%strata (append earlier (list rule)))
-        (declare (ignore strata))
-        (when bad
-          (error 'logic-unstratifiable :rule rule :cycle cycle :program program))))
     rule))
+
+(defun %first-unstratifiable (earlier batch)
+  "NIL when EARLIER followed by BATCH (lists of rules) is stratifiable. Else
+(values K CYCLE): K the least index such that EARLIER plus the first K+1
+rules of BATCH are not, CYCLE what %STRATA reports for that prefix. A prefix
+of a stratifiable list is stratifiable, so one %STRATA call settles the
+usual case and a binary search over prefixes finds K."
+  (let ((all (append earlier batch)))
+    (unless (nth-value 1 (%strata all))
+      (return-from %first-unstratifiable nil))
+    (let ((lo 0) (hi (1- (length batch))))   ; the prefix ending at HI is bad
+      (loop while (< lo hi)
+            do (let ((mid (floor (+ lo hi) 2)))
+                 (if (nth-value 1 (%strata (append earlier (subseq batch 0 (1+ mid)))))
+                     (setf hi mid)
+                     (setf lo (1+ mid)))))
+      (values lo (nth-value 2 (%strata (append earlier (subseq batch 0 (1+ lo)))))))))
 
 (defun %migrate (program backend meter)
   "A state on BACKEND holding PROGRAM's committed rules and base facts.
@@ -124,6 +137,12 @@ Returns it; PROGRAM itself is not changed."
       (backend-update backend state (%dedupe base) '() meter))
     state))
 
+(defun %first-bad-literal (pattern)
+  "The literal of PATTERN that is not a body literal (for a hint), or PATTERN."
+  (or (and (consp pattern) (proper-list-p pattern) (named-p (car pattern) "AND")
+           (find-if-not #'body-literal-p (cdr pattern)))
+      pattern))
+
 (defun %pattern-body (program pattern)
   "PATTERN as a list of body literals; LOGIC-SYNTAX-ERROR when malformed,
 LOGIC-UNSAFE-RULE when unsafe."
@@ -135,7 +154,9 @@ LOGIC-UNSAFE-RULE when unsafe."
                      (copy-list (cdr pattern)))
                     (t (error 'logic-syntax-error
                               :form pattern :program program
-                              :reason "a pattern is an atom, a built-in, (not …) or (and LIT...)")))))
+                              :reason (%with-hint
+                                       "a pattern is an atom, a built-in, (not …) or (and LIT...)"
+                                       (%first-bad-literal pattern)))))))
     (let ((unsafe (rule-unsafe-variables body)))
       (when unsafe
         (error 'logic-unsafe-rule :rule nil :form pattern :variables unsafe :program program)))
@@ -188,60 +209,85 @@ restart that takes the backend to use."
     program))
 
 (defun add-rules (program rules &key budget)
-  "Add RULES (surface forms or RULE objects) in order. For each rule:
-PARSE-RULE when it is a form (LOGIC-SYNTAX-ERROR); a rule kind the backend
-lacks (:NEXT needs :TIME-STEP, :CHOICE and :CONSTRAINT their own keyword,
-:WEAK :WEAK-CONSTRAINTS, a (not …) literal :STRATIFIED-NEGATION or
+  "Add RULES (surface forms or RULE objects) in order. First each rule, in
+order: PARSE-RULE when it is a form (LOGIC-SYNTAX-ERROR); a rule kind the
+backend lacks (:NEXT needs :TIME-STEP, :CHOICE and :CONSTRAINT their own
+keyword, :WEAK :WEAK-CONSTRAINTS, a (not …) literal :STRATIFIED-NEGATION or
 :UNSTRATIFIED-NEGATION; the kind is checked before negation) signals
 LOGIC-UNSUPPORTED-RULE; RULE-UNSAFE-VARIABLES non-NIL signals
-LOGIC-UNSAFE-RULE; then, unless the backend has :UNSTRATIFIED-NEGATION,
-STRATIFY over the accepted rules plus this one, which may signal
-LOGIC-UNSTRATIFIABLE. Checks run in that order. Restarts per rule:
-DROP-RULE for all four, USE-BACKEND for LOGIC-UNSUPPORTED-RULE and
-LOGIC-UNSTRATIFIABLE (see conditions.lisp). The conditions name the rule
-being added (and PROGRAM), also when STRATIFY would blame an earlier rule of
-the same cycle. Rules accepted earlier in the same call count for the
-stratification check and, after a USE-BACKEND, go to the new backend. The
-accepted rules then go to BACKEND-ADD-RULES in one call (no call when none
-was accepted), and only then join PROGRAM-RULES. Returns the DELTA."
+LOGIC-UNSAFE-RULE. Then, unless the backend has :UNSTRATIFIED-NEGATION, the
+whole batch is stratified once with the program's rules (since 0.4.0; one
+STRATIFY per call, not one per rule): when that fails, LOGIC-UNSTRATIFIABLE
+names the first rule of the batch whose prefix (the program's rules and the
+batch up to that rule) is unstratifiable, and the CYCLE STRATIFY reports for
+that prefix: the same rule and cycle a rule-by-rule check finds, also when
+STRATIFY would blame an earlier rule of the same cycle. Restarts per rule:
+DROP-RULE for all four conditions, USE-BACKEND for LOGIC-UNSUPPORTED-RULE
+and LOGIC-UNSTRATIFIABLE (see conditions.lisp). After DROP-RULE on a
+stratification error the rest of the batch is stratified again. USE-BACKEND
+moves the program; the per-rule checks then run again on the new backend
+for that rule and the ones after it. Rules accepted earlier in the same call
+go to the new backend too. The accepted rules then go to BACKEND-ADD-RULES
+in one call (no call when none was accepted), and only then join
+PROGRAM-RULES. Returns the DELTA."
   (let ((meter (%meter budget :add-rules program)))
     (with-use-value
       (let ((backend (program-backend program))
-            (state (program-state program))
-            (accepted '()))             ; newest first
-        (dolist (item rules)
-          (loop
-            (let ((outcome
+            (state (program-state program)))
+        (flet ((move (new-backend)
+                 (setf state (%migrate program new-backend meter)
+                       backend new-backend))
+               (backend-restart-p (c)
+                 (or (null c) (typep c '(or logic-unstratifiable logic-unsupported-rule))))
+               (read-backend ()
+                 (format *query-io* "Backend (evaluated): ")
+                 (force-output *query-io*)
+                 (list (eval (read *query-io*)))))
+          (labels ((check-each (items)
+                     ;; The per-rule checks; the accepted RULEs in order.
+                     (let ((accepted '()))  ; newest first
+                       (dolist (item items (nreverse accepted))
+                         (loop
+                           (let ((outcome
+                                   (restart-case (%check-rule program backend item)
+                                     (drop-rule ()
+                                       :report "Leave this rule out and go on with the rest."
+                                       :drop)
+                                     (use-backend (new-backend)
+                                       :report "Move the program to another backend and retry the rule."
+                                       :test backend-restart-p
+                                       :interactive read-backend
+                                       (move new-backend)
+                                       :retry))))
+                             (case outcome
+                               (:drop (return))
+                               (:retry)
+                               (t (push outcome accepted) (return)))))))))
+            (let ((new (check-each rules)))
+              (loop
+                (when (member :unstratified-negation (backend-features backend))
+                  (return))
+                (multiple-value-bind (k cycle) (%first-unstratifiable (program-rules program) new)
+                  (unless k (return))
+                  (let ((rule (nth k new)))
                     (restart-case
-                        (%check-rule program backend item
-                                     (append (program-rules program) (reverse accepted)))
+                        (error 'logic-unstratifiable :rule rule :cycle cycle :program program)
                       (drop-rule ()
                         :report "Leave this rule out and go on with the rest."
-                        :drop)
+                        (setf new (append (subseq new 0 k) (nthcdr (1+ k) new))))
                       (use-backend (new-backend)
                         :report "Move the program to another backend and retry the rule."
-                        :test (lambda (c)
-                                (or (null c)
-                                    (typep c '(or logic-unstratifiable logic-unsupported-rule))))
-                        :interactive (lambda ()
-                                       (format *query-io* "Backend (evaluated): ")
-                                       (force-output *query-io*)
-                                       (list (eval (read *query-io*))))
-                        (setf state (%migrate program new-backend meter)
-                              backend new-backend)
-                        :retry))))
-              (case outcome
-                (:drop (return))
-                (:retry)
-                (t (push outcome accepted) (return))))))
-        (let* ((new (reverse accepted))
-               (delta (if new
-                          (backend-add-rules backend state new meter)
-                          (make-delta))))
-          (setf (program-backend program) backend
-                (program-state program) state
-                (program-rules program) (append (program-rules program) new))
-          (%sorted-delta delta))))))
+                        :test backend-restart-p
+                        :interactive read-backend
+                        (move new-backend)
+                        (setf new (append (subseq new 0 k) (check-each (nthcdr k new)))))))))
+              (let ((delta (if new
+                               (backend-add-rules backend state new meter)
+                               (make-delta))))
+                (setf (program-backend program) backend
+                      (program-state program) state
+                      (program-rules program) (append (program-rules program) new))
+                (%sorted-delta delta)))))))))
 
 (defun add-rule (program rule &key budget)
   "(ADD-RULES PROGRAM (LIST RULE)). Returns the DELTA."
@@ -282,17 +328,24 @@ LOGIC-SYNTAX-ERROR."
   (with-use-value
     (and (%query program pattern nil budget assume) t)))
 
-(defun explain (program fact &key assume)
+(defun explain (program fact &key assume depth)
   "A PROOF when FACT is in the model, else a WHY-NOT (model.lisp). FACT must
-be a ground atom (LOGIC-SYNTAX-ERROR)."
+be a ground atom (LOGIC-SYNTAX-ERROR). With DEPTH (a non-negative integer)
+the proof is cut there (TRUNCATE-PROOF): the nodes at that depth keep their
+rule and bindings but not their premises. PROOF-RULES and PROOF-BASE-FACTS
+summarize a proof of any size."
   (unless (ground-atom-p fact)
-    (error 'logic-syntax-error :form fact :reason "EXPLAIN takes a fact (a ground atom)"
+    (error 'logic-syntax-error :form fact
+                               :reason (%with-hint "EXPLAIN takes a fact (a ground atom)" fact)
                                :program program))
   (let ((assume (%check-facts program assume)))
     (%call-with-assumptions
      program assume (%meter :unlimited :update program)
      (lambda (state)
-       (backend-explain (program-backend program) state fact)))))
+       (let ((result (backend-explain (program-backend program) state fact)))
+         (if (and depth (typep result 'proof))
+             (truncate-proof result depth)
+             result))))))
 
 (defun tick (program &key budget)
   "Advance one time step (BACKEND-TICK); increments PROGRAM-TIME. Needs
