@@ -2,9 +2,18 @@
 
 ;;; Terms (brief: "Terms", locked).
 ;;;
-;;; - A CONSTANT is a string, an integer, or a non-NIL symbol that is not a
-;;;   variable. Keywords are constants. Constants compare with EQUAL (strings
-;;;   case-sensitively).
+;;; - A CONSTANT is a string, a rational (an integer or a ratio such as 9/10),
+;;;   or a non-NIL symbol that is not a variable. Keywords are constants.
+;;;   Constants compare with EQUAL (strings case-sensitively; rationals are
+;;;   canonical in CL, so EQUAL on two of them is numeric equality).
+;;; - REALS (0.6.0): a finite float is read exactly, as (RATIONAL X): the
+;;;   value CL itself uses when it compares a float with a rational (CLHS
+;;;   12.1.4.1). Every front function (UPDATE, ASSERT-FACT, RETRACT-FACT,
+;;;   :ASSUME, QUERY, HOLDS-P, EXPLAIN, PARSE-RULE, ADD-RULES) reads its
+;;;   input with EXACT-FORM first, so 0.5d0 and 1/2 are one constant and a
+;;;   comparison gives the answer the float comparison gives. Answers hold the
+;;;   rational; (FLOAT R 1d0) gives back the same double. A float itself is
+;;;   not a constant, and NaN and infinities are not terms at all.
 ;;; - A VARIABLE is a non-keyword symbol whose name starts with #\? and has at
 ;;;   least one more character: ?X, ?who. Variables are compared with EQ.
 ;;; - An ATOM is a proper list (RELATION ARG...) where RELATION is a non-NIL,
@@ -19,7 +28,7 @@
 ;;;   relation named WEAK is no longer an atom, in rules, facts or patterns.)
 ;;;
 ;;; Defined order (TERM<, FACT<), used for every list the protocol returns:
-;;; integers < strings < symbols. Integers by <, strings by STRING<, symbols
+;;; rationals < strings < symbols. Rationals by <, strings by STRING<, symbols
 ;;; by SYMBOL-NAME (STRING<), then by package name ("" for an uninterned
 ;;; symbol). FACT< compares the relation as a term, then the arguments left to
 ;;; right; when one argument list is a prefix of the other, the shorter one is
@@ -61,8 +70,11 @@ naming it (for a LOGIC-SYNTAX-ERROR reason), else NIL."
               (%reserved-use name)))))
 
 (defun %with-hint (reason x)
-  "REASON, followed by X's reserved-name hint when it has one."
-  (let ((hint (%reserved-hint x)))
+  "REASON, followed by X's reserved-name hint when it has one, or a note on
+the first NaN or infinity in X."
+  (let ((hint (or (%reserved-hint x)
+                  (let ((bad (%non-finite-float x)))
+                    (and bad (format nil "~S: NaN and infinities are not terms" bad))))))
     (if hint (format nil "~A (~A)" reason hint) reason)))
 
 (defun proper-list-p (x)
@@ -79,13 +91,38 @@ naming it (for a LOGIC-SYNTAX-ERROR reason), else NIL."
          (and (> (length n) 1) (char= (char n 0) #\?)))))
 
 (defun logic-constant-p (x)
-  "Is X a constant: a string, an integer or a non-NIL non-variable symbol?"
+  "Is X a constant: a string, a rational or a non-NIL non-variable symbol?
+A float is not one: the front functions read it with EXACT-FORM first."
   (or (stringp x)
-      (integerp x)
+      (rationalp x)
       (and (symbolp x) x (not (logic-variable-p x)))))
 
 (defun logic-term-p (x)
   (or (logic-variable-p x) (logic-constant-p x)))
+
+(defun %finite-float-p (x)
+  "Is the float X neither NaN nor an infinity?"
+  #+sbcl (not (or (sb-ext:float-infinity-p x) (sb-ext:float-nan-p x)))
+  #-sbcl (and (= x x) (<= (abs x) most-positive-long-float)))
+
+(defun exact-form (form)
+  "FORM with every finite float read exactly, as (RATIONAL X); everything
+else as it is. FORM is not modified; a form with no float comes back EQ.
+The front functions call it on their input (see the file header)."
+  (cond ((and (floatp form) (%finite-float-p form)) (rational form))
+        ((consp form)
+         (let ((a (exact-form (car form)))
+               (d (exact-form (cdr form))))
+           (if (and (eq a (car form)) (eq d (cdr form)))
+               form
+               (cons a d))))
+        (t form)))
+
+(defun %non-finite-float (form)
+  "The first NaN or infinity in FORM, or NIL."
+  (cond ((floatp form) (and (not (%finite-float-p form)) form))
+        ((consp form) (or (%non-finite-float (car form)) (%non-finite-float (cdr form))))
+        (t nil)))
 
 (defun logic-atom-p (x)
   "Is X an atom (RELATION TERM...) with a non-reserved relation symbol?"
@@ -131,8 +168,10 @@ occurrence first, each once."
 Semantics (all arguments bound when evaluated):
 - = and /= compare with EQUAL. = may also bind: when one side is an unbound
   variable and the other is bound or a constant, the variable takes that value.
-- <, <=, >, >= hold for two integers (numerically) or two strings (STRING<
-  etc.); for any other pair they are false.
+- <, <=, >, >= hold for two rationals (numerically: an integer and a ratio
+  compare as numbers) or two strings (STRING< etc.); for any other pair they
+  are false. A float in a rule or pattern was read with EXACT-FORM before it
+  gets here.
 - (glob P S): P and S are strings; P matches the whole of S; * matches any run
   of characters (including / and the empty run), ? exactly one character;
   every other character matches itself. False when either is not a string.
@@ -144,7 +183,7 @@ Semantics (all arguments bound when evaluated):
        (every #'logic-term-p (cdr x))))
 
 (defun %term-rank (x)
-  (cond ((integerp x) 0) ((stringp x) 1) (t 2)))
+  (cond ((rationalp x) 0) ((stringp x) 1) (t 2)))
 
 (defun %symbol-package-name (s)
   (let ((p (symbol-package s)))

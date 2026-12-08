@@ -159,8 +159,15 @@ caller's plist without those keys (see the file header).")
                        (or (logic-atom-p inner) (builtin-literal-p inner))))))))
 
 (defun %parse-rule (form name properties program)
+  (let ((given form))
+    (setf form (exact-form form))
+    (%parse-exact-rule form given name properties program)))
+
+(defun %parse-exact-rule (form given name properties program)
+  "%PARSE-RULE on FORM, read with EXACT-FORM; errors name GIVEN, the form
+as the caller wrote it."
   (flet ((fail (reason)
-           (error 'logic-syntax-error :form form :reason reason :program program)))
+           (error 'logic-syntax-error :form given :reason reason :program program)))
     (unless (and (consp form) (proper-list-p form) (named-p (car form) "RULE"))
       (fail "not a (rule …) form"))
     (let* ((parts (cdr form))
@@ -203,13 +210,13 @@ caller's plist without those keys (see the file header).")
                      (fail (%with-hint "(choice LO HI ATOM...) needs at least one atom" head-form)))
                    (setf kind :choice head atoms bounds (cons lo hi))))
                 ((and (consp head-form) (named-p (car head-form) "WEAK"))
-                 (return-from %parse-rule
-                   (%parse-weak-rule form head-form body name properties program)))
+                 (return-from %parse-exact-rule
+                   (%parse-weak-rule form given head-form body name properties program)))
                 (t (fail (%with-hint (format nil "~S is not a rule head" head-form) head-form)))))
         (make-instance 'rule :head head :body body :kind kind :choice-bounds bounds
                              :name name :properties properties :form form)))))
 
-(defun %parse-weak-rule (form head-form body name properties program)
+(defun %parse-weak-rule (form given head-form body name properties program)
   "The :WEAK rule of FORM, whose head HEAD-FORM is a list headed by WEAK and
 whose BODY literals %PARSE-RULE has already checked: validate HEAD-FORM and
 BODY by the weak-constraint grammar (file header), then make the RULE with
@@ -217,7 +224,7 @@ kind :WEAK, head NIL, the weight, level and terms, NAME, the properties the
 header defines from PROPERTIES, and FORM. Every violation signals
 LOGIC-SYNTAX-ERROR with FORM, a non-empty REASON string and PROGRAM."
   (flet ((fail (reason)
-           (error 'logic-syntax-error :form form :reason reason :program program))
+           (error 'logic-syntax-error :form given :reason reason :program program))
          (weight-p (x)
            (or (integerp x) (logic-variable-p x))))
     (unless (proper-list-p head-form)

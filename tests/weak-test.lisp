@@ -238,7 +238,7 @@ the level is written only when it is not 0."
      ('(rule (weak 1 (f ?x)) :- (q ?x)))
      ('(rule (weak 1 . ?x) :- (q ?x)))
      ('(rule (weak 1 nil) :- (q 1)))
-     ('(rule (weak 1 1.5) :- (q 1)))
+     ('(rule (weak 1 #\a) :- (q 1)))
      ('(rule (weak 1 ?x)))
      ('(rule (weak 1) :-))
      ('(rule (weak 1) (q 1)))

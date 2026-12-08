@@ -94,7 +94,7 @@
   (destructuring-bind (op a b) lit
     (let ((name (symbol-name op)))
       (flet ((ordered (int-fn string-fn)
-               (cond ((and (integerp a) (integerp b)) (funcall int-fn a b))
+               (cond ((and (rationalp a) (rationalp b)) (funcall int-fn a b))
                      ((and (stringp a) (stringp b)) (and (funcall string-fn a b) t))
                      (t nil))))
         (cond ((string= name "=") (equal a b))

@@ -70,7 +70,8 @@ and nothing is written to the program before they return) and return VALUE."
 
 (defun %check-facts (program facts)
   "Signal LOGIC-SYNTAX-ERROR unless FACTS is a list of ground atoms; return
-them without duplicates."
+them without duplicates. Floats are read with EXACT-FORM first."
+  (setf facts (exact-form facts))
   (unless (and (listp facts) (proper-list-p facts))
     (error 'logic-syntax-error :form facts :reason "expected a list of facts" :program program))
   (dolist (f facts)
@@ -145,7 +146,8 @@ Returns it; PROGRAM itself is not changed."
 
 (defun %pattern-body (program pattern)
   "PATTERN as a list of body literals; LOGIC-SYNTAX-ERROR when malformed,
-LOGIC-UNSAFE-RULE when unsafe."
+LOGIC-UNSAFE-RULE when unsafe. Floats are read with EXACT-FORM first."
+  (setf pattern (exact-form pattern))
   (let ((body (cond ((body-literal-p pattern) (list pattern))
                     ((and (consp pattern) (proper-list-p pattern)
                           (named-p (car pattern) "AND")
@@ -334,6 +336,7 @@ be a ground atom (LOGIC-SYNTAX-ERROR). With DEPTH (a non-negative integer)
 the proof is cut there (TRUNCATE-PROOF): the nodes at that depth keep their
 rule and bindings but not their premises. PROOF-RULES and PROOF-BASE-FACTS
 summarize a proof of any size."
+  (setf fact (exact-form fact))
   (unless (ground-atom-p fact)
     (error 'logic-syntax-error :form fact
                                :reason (%with-hint "EXPLAIN takes a fact (a ground atom)" fact)
