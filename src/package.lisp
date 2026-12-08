@@ -6,7 +6,7 @@
    #:logic-variable-p #:logic-constant-p #:logic-term-p
    #:logic-atom-p #:ground-atom-p #:atom-relation #:atom-args
    #:atom-variables #:substitute-bindings #:builtin-literal-p
-   #:term< #:fact< #:sort-facts #:+reserved-relation-names+
+   #:term< #:fact< #:sort-facts #:exact-form #:+reserved-relation-names+
    ;; rules (rules.lisp)
    #:rule #:parse-rule #:rule-head #:rule-body #:rule-kind
    #:rule-choice-bounds #:rule-name #:rule-properties #:rule-form

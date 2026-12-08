@@ -1,5 +1,5 @@
 (defsystem "logic-protocol"
-  :version "0.5.0"
+  :version "0.6.0"
   :description "CLOS logic protocol for cl-stack: facts, rules, queries, incremental update, proofs (Track L)"
   :author "egao1980"
   :license "MIT"
@@ -32,7 +32,8 @@
                (:file "budget-test")
                (:file "model-test")
                (:file "weak-test")
-               (:file "concurrency-test"))
+               (:file "concurrency-test")
+               (:file "real-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
@@ -57,4 +58,5 @@
                (:file "policy-test")
                (:file "determinism-test")
                (:file "weak-test")
-               (:file "concurrency-test")))
+               (:file "concurrency-test")
+               (:file "real-test")))
