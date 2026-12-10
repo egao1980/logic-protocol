@@ -21,7 +21,10 @@
 ;;;      tree is finite and no fact lies below itself.
 ;;;   3. Negative literals are read against M: a negated relation is in a
 ;;;      lower stratum than the head (checked too), so that is the finished
-;;;      lower stratum.
+;;;      lower stratum. The same holds for the relations read inside an
+;;;      aggregate (0.7.0): each aggregate is evaluated here over M, and a
+;;;      proof step's AGGREGATE-STEPs (value, count, witnesses) are
+;;;      recomputed and compared.
 ;;;
 ;;; Closed + supported gives the least model of each stratum, so the
 ;;; perfect model.
@@ -155,11 +158,27 @@
                      ((not (equal a v)) (return :fail)))
             finally (return bindings))))
 
-(defun %ready-p (lit bindings)
-  "Can LIT be evaluated under BINDINGS? A positive atom always; = when one
-side is known; anything else when ground."
+(defun %aggregate-p (lit)
+  (and (consp lit) (%named (car lit) "AGGREGATE")))
+
+(defun %aggregate-ready-p (lit others bindings)
+  "Is the aggregate LIT ready: every variable of its TERM and LITs (RESULT
+left out) that occurs in OTHERS, the other literals still to run, bound?
+The unbound ones that occur nowhere else are its locals."
+  (let ((result (aggregate-result lit)))
+    (every (lambda (v)
+             (or (eq v result)
+                 (assoc v bindings)
+                 (not (member v (atom-variables others)))))
+           (atom-variables (cons (aggregate-term lit) (aggregate-body lit))))))
+
+(defun %ready-p (lit bindings &optional others)
+  "Can LIT be evaluated under BINDINGS (OTHERS: the other literals left)? A
+positive atom always; = when one side is known; an aggregate when its group
+is bound; anything else when ground."
   (let ((inst (substitute-bindings lit bindings)))
     (cond ((logic-atom-p inst) t)
+          ((%aggregate-p lit) (%aggregate-ready-p lit others bindings))
           ((%negation-p inst) (%ground-p (second inst)))
           ((%named (car inst) "=")
            (or (not (logic-variable-p (second inst))) (not (logic-variable-p (third inst)))))
@@ -171,13 +190,20 @@ LITERALS holds in the model. Literals run in body order, each as soon as it
 can (a negation or built-in waits for its variables)."
   (if (null literals)
       (funcall fn bindings)
-      (let ((lit (find-if (lambda (l) (%ready-p l bindings)) literals)))
+      (let ((lit (find-if (lambda (l) (%ready-p l bindings (remove l literals :count 1 :test #'eq)))
+                          literals)))
         (unless lit
           (error "unsafe literals ~S under ~S" literals bindings))
         (let ((rest (remove lit literals :count 1 :test #'eq))
               (inst (substitute-bindings lit bindings)))
           (flet ((next (b) (%solve checker rest b fn)))
-            (cond ((logic-atom-p inst)
+            (cond ((%aggregate-p lit)
+                   (multiple-value-bind (value found) (%aggregate-value checker lit bindings)
+                     (when found
+                       (let ((r (substitute-bindings (aggregate-result lit) bindings)))
+                         (cond ((logic-variable-p r) (next (acons r value bindings)))
+                               ((equal r value) (next bindings)))))))
+                  ((logic-atom-p inst)
                    (dolist (f (%candidates checker inst))
                      (let ((b (%match inst f bindings)))
                        (unless (eq b :fail) (next b)))))
@@ -192,6 +218,59 @@ can (a negation or built-in waits for its variables)."
                   ((and (%named (car inst) "=") (logic-variable-p (third inst)))
                    (next (acons (third inst) (second inst) bindings)))
                   ((%builtin-holds-p inst) (next bindings))))))))
+
+(defun %aggregate-solutions (checker lit bindings)
+  "The solutions of the aggregate LIT under BINDINGS (its group bound): a
+list of (VALUE . FACTS), one per distinct binding of the locals, VALUE the
+TERM under it and FACTS its positive LITs instantiated."
+  (let ((seen (make-hash-table :test 'equal))
+        (out '())
+        (locals (remove-if (lambda (v) (or (assoc v bindings) (eq v (aggregate-result lit))))
+                           (atom-variables (cons (aggregate-term lit) (aggregate-body lit))))))
+    (%solve checker (aggregate-body lit) bindings
+            (lambda (b)
+              (let ((key (mapcar (lambda (v) (cdr (assoc v b))) locals)))
+                (unless (gethash key seen)
+                  (setf (gethash key seen) t)
+                  (push (cons (substitute-bindings (aggregate-term lit) b)
+                              (mapcar (lambda (a) (substitute-bindings a b))
+                                      (remove-if-not #'logic-atom-p (aggregate-body lit))))
+                        out)))))
+    out))
+
+(defun %fold (op values)
+  "(values VALUE FOUND) of the aggregate OP over VALUES."
+  (ecase op
+    (:count (values (length values) t))
+    (:sum (values (reduce #'+ (remove-if-not #'rationalp values)) t))
+    (:min (if values (values (reduce (lambda (a b) (if (term< b a) b a)) values) t) (values nil nil)))
+    (:max (if values (values (reduce (lambda (a b) (if (term< a b) b a)) values) t) (values nil nil)))))
+
+(defun %aggregate-value (checker lit bindings)
+  "(values VALUE FOUND): the aggregate LIT under BINDINGS over the model."
+  (%fold (aggregate-operator lit) (mapcar #'car (%aggregate-solutions checker lit bindings))))
+
+(defun %lists< (a b)
+  "Lexicographic FACT< on two lists of facts; a proper prefix is smaller."
+  (loop
+    (cond ((null b) (return nil))
+          ((null a) (return t))
+          ((fact< (car a) (car b)) (return t))
+          ((fact< (car b) (car a)) (return nil))
+          (t (pop a) (pop b)))))
+
+(defun %expected-aggregate-step (checker lit bindings)
+  "(values LITERAL VALUE COUNT WITNESSES) an AGGREGATE-STEP of LIT under the
+step's BINDINGS must show (model.lisp)."
+  (let* ((solutions (%aggregate-solutions checker lit bindings))
+         (op (aggregate-operator lit))
+         (value (%fold op (mapcar #'car solutions)))
+         (shown (if (member op '(:min :max))
+                    (remove-if-not (lambda (s) (equal (car s) value)) solutions)
+                    solutions))
+         (witnesses (sort (remove-duplicates (mapcar #'cdr shown) :test #'equal) #'%lists<)))
+    (values (substitute-bindings lit bindings) value (length solutions)
+            (subseq witnesses 0 (min +aggregate-witness-limit+ (length witnesses))))))
 
 (defun %solvable-p (checker literals)
   (%solve checker literals '() (lambda (b) (declare (ignore b)) (return-from %solvable-p t)))
@@ -215,7 +294,14 @@ can (a negation or built-in waits for its variables)."
         (dolist (lit (rule-body rule))
           (when (and (%negation-p lit) (logic-atom-p (second lit))
                      (not (< (gethash (car (second lit)) strata) h)))
-            (problem :negation-not-lower :rule (rule-form rule) :literal lit)))))
+            (problem :negation-not-lower :rule (rule-form rule) :literal lit))
+          (when (%aggregate-p lit)
+            (dolist (inner (aggregate-body lit))
+              (let ((atom (cond ((logic-atom-p inner) inner)
+                                ((and (%negation-p inner) (logic-atom-p (second inner)))
+                                 (second inner)))))
+                (when (and atom (not (< (gethash (car atom) strata) h)))
+                  (problem :aggregate-not-lower :rule (rule-form rule) :literal lit))))))))
     (let ((count (1+ (reduce #'max (loop for v being the hash-values of strata collect v)
                              :initial-value -1))))
       (dotimes (s count)
@@ -235,7 +321,7 @@ can (a negation or built-in waits for its variables)."
 ;;; Supported: proofs
 
 (defun %rule-variables (rule)
-  (atom-variables (rule-form rule)))
+  (rule-variables rule))
 
 (defun %step-problems (checker rules proof)
   "The problems of PROOF's own step (not its premises' steps)."
@@ -285,7 +371,28 @@ can (a negation or built-in waits for its variables)."
                                 (if (%negation-p l)
                                     (not (%builtin-holds-p (second l)))
                                     (%builtin-holds-p l)))
-                     (bad :builtin-fails :literal l))))))))
+                     (bad :builtin-fails :literal l)))
+                 (let ((aggregates (remove-if-not #'%aggregate-p body))
+                       (steps (proof-aggregates proof)))
+                   (if (/= (length aggregates) (length steps))
+                       (bad :aggregates-mismatch :want (length aggregates) :got (length steps))
+                       (loop for lit in aggregates
+                             for step in steps
+                             do (multiple-value-bind (literal value count witnesses)
+                                    (%expected-aggregate-step checker lit b)
+                                  (unless (and (typep step 'aggregate-step)
+                                               (equal (aggregate-step-literal step) literal)
+                                               (equal (aggregate-step-value step) value)
+                                               (eql (aggregate-step-count step) count)
+                                               (equal (aggregate-step-witnesses step) witnesses))
+                                    (bad :aggregate-step-mismatch :literal literal :value value
+                                                                  :count count :witnesses witnesses
+                                                                  :got step))
+                                  (let ((r (aggregate-result literal)))
+                                    (unless (and (or (member (aggregate-operator lit) '(:count :sum))
+                                                     (plusp count))
+                                                 (equal r value))
+                                      (bad :aggregate-fails :literal literal :value value))))))))))))
     (nreverse out)))
 
 (defun %step-key (proof)
@@ -370,11 +477,19 @@ MODEL-CHECK-FAILURE."
 variables the prefix does not bind (model.lisp, WHY-NOT)."
   (let* ((prefix (subseq body 0 k))
          (bound (atom-variables (remove-if-not #'logic-atom-p prefix))))
-    ;; = binds one side once the other is known, to a fixpoint.
+    ;; = binds one side once the other is known, and an aggregate binds its
+    ;; result once its group (in the whole BODY) is, to a fixpoint.
     (loop with changed = t
           while changed
           do (setf changed nil)
              (dolist (l prefix)
+               (when (and (%aggregate-p l)
+                          (logic-variable-p (aggregate-result l))
+                          (not (member (aggregate-result l) bound))
+                          (every (lambda (v) (member v bound))
+                                 (aggregate-group-variables l body)))
+                 (push (aggregate-result l) bound)
+                 (setf changed t))
                (when (%named (car l) "=")
                  (destructuring-bind (a b) (cdr l)
                    (flet ((known (x) (or (not (logic-variable-p x)) (member x bound))))
@@ -384,7 +499,12 @@ variables the prefix does not bind (model.lisp, WHY-NOT)."
                             (push b bound) (setf changed t))))))))
     (remove-if-not (lambda (l)
                      (or (logic-atom-p l)
-                         (every (lambda (v) (member v bound)) (atom-variables l))))
+                         (every (lambda (v) (member v bound))
+                                (if (%aggregate-p l)
+                                    (remove-if-not #'logic-variable-p
+                                            (cons (aggregate-result l)
+                                                  (aggregate-group-variables l body)))
+                                    (atom-variables l)))))
                    prefix)))
 
 (defun %check-why-not (checker rules fact w)

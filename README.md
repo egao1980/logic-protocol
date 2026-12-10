@@ -5,7 +5,8 @@ CLOS logic protocol for cl-stack (nickname `stack-logic`), slice L0 of Track L:
 - terms, atoms and facts as plain data (`(edge 1 2)`, logic variables `?x`), one defined order (`term<`, `fact<`) for every list returned;
 - real numbers (0.6): rationals (`9/10`) are constants and compare with integers in `<`, `<=`, `>`, `>=`, `=`, `/=`. A float is read exactly, as `(rational x)`, by every front function (`exact-form`), so `0.5d0` and `1/2` are one constant and a comparison gives the same answer as the float comparison. NaN and infinities are refused (`logic-syntax-error`);
 - rules `(rule HEAD :- BODY…)` with negation, built-ins (`=`, `/=`, `<`…, `glob`, `prefix`), Dedalus time-step heads `(next …)`, and the ASP shapes (`(rule :- …)`, `(choice LO HI …)`, weak constraints `(weak W TERM…)` or `(weak (W L) TERM…)`) parsed for later backends;
-- reserved relation names (`+reserved-relation-names+`): `next`, `choice`, `weak`, `not`, `and`, `rule` and the built-ins (`=`, `/=`, `<`, `<=`, `>`, `>=`, `glob`, `prefix`), matched by symbol name in any package. `(next ?d ?e)` is not an atom; the error names the reserved word;
+- stratified aggregates (0.7): `(aggregate :min|:max|:sum RESULT TERM LIT…)` and `(aggregate :count RESULT LIT…)` in rule bodies and patterns, for backends with `:aggregates` (see below);
+- reserved relation names (`+reserved-relation-names+`): `next`, `choice`, `weak`, `aggregate`, `not`, `and`, `rule` and the built-ins (`=`, `/=`, `<`, `<=`, `>`, `>=`, `glob`, `prefix`), matched by symbol name in any package. `(next ?d ?e)` is not an atom; the error names the reserved word;
 - weak constraints on any backend (0.2): `weak-instances` grounds weak rules against a program's model and returns the `(weight level . terms)` instances with their ground bodies, ready to compile to a SAT objective; `weak-cost` sums them per level (`:weak-constraints` in `backend-features` means the backend runs them itself);
 - range-restriction and stratification checks (`rule-unsafe-variables`, `stratify`); `add-rules` stratifies once per call (0.4), linear in the rules;
 - programs: `make-program`, `add-rule(s)`, `assert-fact`, `retract-fact`, an incremental `update` returning a `delta` (added / removed facts of the model), `query` / `holds-p` with `:assume`, `explain` (proof tree or why-not trace; `:depth N` cuts deep proofs, `proof-rules` and `proof-base-facts` summarize any proof), `tick`;
@@ -23,6 +24,30 @@ No backend inside. The default is [logic-backend-datalog](https://github.com/ega
 | `logic-protocol/conformance` | the backend conformance suite: runs against `*logic-backend*`, skips what a backend's `backend-features` lack. Every backend (Datalog now, ASP in L5, Prolog in L6) runs it from its own test-op. Every test that builds a program ends with `check-model` |
 
 Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/logic.md).
+
+## Aggregates (0.7)
+
+```lisp
+;; The first free day after a weekend holiday:
+(rule (substitute ?h ?t) :- (arrive ?h)
+      (aggregate :min ?t ?d (free ?d) (> ?d ?h)))
+
+;; Competing holidays, first in first out: the next one takes the first
+;; free day after itself and after the previous one's substitute.
+(rule (prev ?h ?p) :- (arrive ?h) (aggregate :max ?p ?x (arrive ?x) (< ?x ?h)))
+(rule (substitute ?h ?t) :- (arrive ?h) (aggregate :count 0 (arrive ?x) (< ?x ?h))
+      (aggregate :min ?t ?d (free ?d) (> ?d ?h)))
+(rule (substitute ?h ?t) :- (prev ?h ?p) (substitute ?p ?q)
+      (aggregate :min ?t ?d (free ?d) (> ?d ?h) (> ?d ?q)))
+```
+
+- **Group by**: the aggregate's variables that also occur elsewhere in the rule (`?h`, `?q`). They must be bound by the rest of the body. The others (`?d`, `?x`) are local: they are not rule variables (`rule-variables`), so they are not in proof bindings or query answers. Locals must be bound inside the aggregate.
+- **Solutions** are the distinct bindings of the locals. `:count` counts them, `:sum` adds the rational `TERM`s (others skipped), `:min` / `:max` take the least / greatest by `term<`.
+- **Empty groups**: `:min` and `:max` do not hold (nothing is derived); `:count` and `:sum` give 0. So `(aggregate :count 0 …)` reads "there is none".
+- **Result**: an unbound variable is bound; a bound variable or a constant is compared.
+- **Stratification**: every relation read inside an aggregate is in a strictly lower stratum, as for `not`. Aggregating through recursion signals `logic-aggregate-cycle` (a `logic-unstratifiable`, same restarts) naming the cycle. Recursion through the rule's ordinary atoms is fine (the second `substitute` rule).
+- **Proofs**: `proof-aggregates` holds one `aggregate-step` per aggregate: the instantiated literal, value, number of solutions and at most `+aggregate-witness-limit+` (8) witnesses, each the facts of one solution (for `:min` / `:max` the solutions at the value). Witnesses are not premises, so a "first free day" step is one node.
+- A backend without `:aggregates` gets `logic-unsupported-rule` (feature `:aggregates`) for such rules and patterns. No successor built-in: with `min` and `max` the calendar rules need no counters or day chains.
 
 ## Checking a model (`check-model`, 0.5)
 
@@ -49,6 +74,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Changes
 
+- 0.7.0: stratified aggregates (logic-protocol#7). New literal `(aggregate OP RESULT [TERM] LIT…)`, `aggregate` reserved; `aggregate-literal-p` and its readers, `aggregate-group-variables`, `aggregate-local-variables`, `rule-variables`; safety, stratification (`logic-aggregate-cycle`) and the `:aggregates` feature; `proof-aggregates`, `aggregate-step`. Query answers and proof bindings leave aggregate locals out. `check-model` evaluates aggregates and checks aggregate steps; conformance `aggregate-test` (calendar-shaped first-free-day and first-in-first-out substitutes over a 427-day window across a year end, group by, empty groups, bounded witnesses, updates, `:assume`, why-not, the recursion error).
 - 0.6.0: real numbers (logic-protocol#18). Constants include rationals; the order is rationals (by value) < strings < symbols. `<`, `<=`, `>`, `>=` compare any two rationals. New `exact-form`: floats in facts, rules, patterns, `:assume` and `explain` are read as `(rational x)` (CLHS 12.1.4.1, the value CL itself compares with), so query answers hold the rational and `(float r 1d0)` gives back the double. NaN and infinities signal `logic-syntax-error`. A float in a weak-constraint term now reads as a rational instead of failing. Conformance: `real-test` (comparisons, threshold table at the float edges, mixed order, explain and update); `check-model` compares rationals.
 - 0.5.0: `check-model` in `logic-protocol/conformance` (logic-protocol#13): an independent model, proof and why-not checker, plus `check-proof`, `check-why-not`, `check-delta`, `check-tick`, `check-weak`, `checked` and the condition `model-check-failure`. Every conformance test that builds a program ends with `check-model`; the incremental, delta and time-step suites check each write with `checked`. Planted wrong models (extra fact, missing fact, cyclic proof, false reason, wrong delta) are refused.
 - 0.4.1: conformance test `concurrent-assume-negation`: 8 threads of `:assume` reads through `not` (logic-backend-datalog#11).

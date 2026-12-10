@@ -92,14 +92,61 @@
 ;;; is bound through =), like any head variable: (rule (weak ?w ?x) :- (p ?x))
 ;;; is unsafe with (?W), and (rule (weak ?w ?x) :- (cost ?x ?w)) is safe.
 ;;;
+;;; Aggregates (since 0.7.0, feature :AGGREGATES). A body literal
+;;;
+;;;   (aggregate :min   RESULT TERM LIT...)   ; least TERM (TERM<)
+;;;   (aggregate :max   RESULT TERM LIT...)   ; greatest TERM (TERM<)
+;;;   (aggregate :sum   RESULT TERM LIT...)   ; sum of the rational TERMs
+;;;   (aggregate :count RESULT LIT...)        ; number of solutions
+;;;
+;;; AGGREGATE and the operator are matched by SYMBOL-NAME (any package).
+;;; RESULT and TERM are terms; each LIT is an atom, a built-in or (not …) of
+;;; one (no nested aggregate); at least one LIT. RESULT, when a variable,
+;;; must not occur in the LITs.
+;;;
+;;; - GROUP variables: those of TERM and the LITs (other than RESULT) that
+;;;   also occur elsewhere in the rule (head, other literals, a weak head).
+;;;   They must be bound by the rest of the body, as for (not …).
+;;;   LOCAL variables: the other ones. They exist only inside the aggregate,
+;;;   are not rule variables (RULE-VARIABLES leaves them out, so proof
+;;;   bindings and query answers do too), and must be bound by the LITs
+;;;   (range restriction inside, the group taken as bound). Two aggregates
+;;;   that use the same variable share it, so it is a group variable of
+;;;   both: give locals distinct names.
+;;; - SOLUTIONS: the distinct bindings of the local variables under which
+;;;   every LIT holds, the group bound. :COUNT counts them; :SUM adds TERM
+;;;   over them, skipping a TERM that is not a rational; :MIN / :MAX take the
+;;;   least / greatest TERM by TERM<.
+;;; - EMPTY: with no solution, :MIN and :MAX do not hold (the rule derives
+;;;   nothing for that group), :COUNT and :SUM give 0.
+;;; - RESULT: a variable not bound yet is bound to the value; a bound
+;;;   variable or a constant is compared with it (EQUAL), so
+;;;   (aggregate :count 0 (p ?x)) holds when there is no p.
+;;; - SAFETY: the aggregate binds RESULT once the group is bound (like =).
+;;; - STRATIFICATION: every relation of a LIT (positive or negated) gets a
+;;;   strict edge to the head, as (not …) does: it is complete in a lower
+;;;   stratum. Aggregating through recursion signals LOGIC-AGGREGATE-CYCLE
+;;;   (a LOGIC-UNSTRATIFIABLE, same restarts) naming the cycle.
+;;;
+;;; The "first free day after D" rule:
+;;;
+;;;   (rule (substitute ?h ?t) :- (arrive ?h)
+;;;         (aggregate :min ?t ?d (free ?d) (> ?d ?h)))
+;;;
+;;; Group (?h), local (?d), result ?t.
+;;;
 ;;; Stratification (STRATIFY): the dependency graph has an edge from each
 ;;; body relation to each head relation of the same rule, negative when the
-;;; body literal is (not ATOM). Built-ins add no edges. Rules of kind :NEXT
+;;; body literal is (not ATOM) or the relation is read inside an aggregate.
+;;; Built-ins add no edges. Rules of kind :NEXT
 ;;; add no edges (time separates them: the body is read at t, the head is a
 ;;; fact at t+1). :CONSTRAINT and :WEAK rules have no head and add no edges
 ;;; (the relations of their body atoms are still nodes), so negation in a
 ;;; weak rule's body never makes a program unstratifiable. A negative edge
 ;;; inside a strongly connected component makes the program unstratifiable.
+;;; Aggregate literals are evaluated by backends with :AGGREGATES only; on
+;;; the others ADD-RULE signals LOGIC-UNSUPPORTED-RULE (feature
+;;; :AGGREGATES), and so does a query pattern with one.
 
 (defclass rule ()
   ((head :initarg :head :reader rule-head
@@ -145,8 +192,8 @@ caller's plist without those keys (see the file header).")
   "Is X a list headed by NOT (by symbol name)?"
   (and (consp x) (named-p (car x) "NOT")))
 
-(defun body-literal-p (x)
-  "Is X a body literal: an atom, a built-in, or (not X) of one of those?"
+(defun %simple-literal-p (x)
+  "Is X an atom, a built-in, or (not X) of one of those?"
   (and (consp x)
        (proper-list-p x)
        (or (logic-atom-p x)
@@ -157,6 +204,119 @@ caller's plist without those keys (see the file header).")
                   (and (consp inner)
                        (proper-list-p inner)
                        (or (logic-atom-p inner) (builtin-literal-p inner))))))))
+
+(defun body-literal-p (x)
+  "Is X a body literal: an atom, a built-in, (not X) of one of those, or an
+aggregate (AGGREGATE-LITERAL-P)?"
+  (or (%simple-literal-p x) (aggregate-literal-p x)))
+
+;;; Aggregates (file header).
+
+(defparameter +aggregate-operators+ '("MIN" "MAX" "SUM" "COUNT"))
+
+(defun %aggregate-form-p (x)
+  "Is X a list headed by AGGREGATE (by symbol name), well formed or not?"
+  (and (consp x) (named-p (car x) "AGGREGATE")))
+
+(defun aggregate-operator (literal)
+  "The operator of the aggregate LITERAL: :MIN, :MAX, :SUM or :COUNT."
+  (let ((op (second literal)))
+    (and (symbolp op) op
+         (let ((name (find (symbol-name op) +aggregate-operators+ :test #'string=)))
+           (and name (intern name :keyword))))))
+
+(defun aggregate-result (literal)
+  "The RESULT term of the aggregate LITERAL."
+  (third literal))
+
+(defun aggregate-term (literal)
+  "The TERM the aggregate LITERAL folds; NIL for :COUNT."
+  (if (eq (aggregate-operator literal) :count) nil (fourth literal)))
+
+(defun aggregate-body (literal)
+  "The LITs of the aggregate LITERAL."
+  (if (eq (aggregate-operator literal) :count) (nthcdr 3 literal) (nthcdr 4 literal)))
+
+(defun %aggregate-problem (x)
+  "NIL when X, a list headed by AGGREGATE, is a well-formed aggregate
+literal; else a reason string."
+  (cond ((not (proper-list-p x))
+         "(aggregate OP RESULT [TERM] LIT...) must be a proper list")
+        ((null (aggregate-operator x))
+         (format nil "~S is not an aggregate operator: :min, :max, :sum or :count"
+                 (second x)))
+        ((not (logic-term-p (third x)))
+         (format nil "the aggregate result ~S is not a term" (third x)))
+        ((and (not (eq (aggregate-operator x) :count))
+              (not (logic-term-p (fourth x))))
+         (format nil "the aggregated ~S is not a term" (fourth x)))
+        ((null (aggregate-body x))
+         "an aggregate needs at least one literal")
+        (t
+         (or (loop for lit in (aggregate-body x)
+                   unless (%simple-literal-p lit)
+                     return (if (%aggregate-form-p lit)
+                                "aggregates do not nest"
+                                (%with-hint
+                                 (format nil "~S is not a literal (atom, built-in or (not …))" lit)
+                                 (if (and (not-literal-p lit) (consp (cdr lit))) (second lit) lit))))
+             (let ((r (aggregate-result x)))
+               (and (logic-variable-p r)
+                    (member r (atom-variables (aggregate-body x)))
+                    (format nil "the result ~S must not occur inside the aggregate" r)))))))
+
+(defun aggregate-literal-p (x)
+  "Is X a well-formed aggregate literal (file header)?"
+  (and (%aggregate-form-p x) (null (%aggregate-problem x))))
+
+(defun %variables-outside (form literal)
+  "The variables of FORM outside the subform LITERAL (EQ)."
+  (let ((seen '()))
+    (labels ((walk (x)
+               (cond ((eq x literal))
+                     ((logic-variable-p x) (pushnew x seen))
+                     ((consp x) (walk (car x)) (walk (cdr x))))))
+      (walk form))
+    seen))
+
+(defun %aggregate-inner-variables (literal)
+  "The variables of LITERAL's TERM and LITs, RESULT left out."
+  (remove (aggregate-result literal)
+          (atom-variables (cons (aggregate-term literal) (aggregate-body literal)))))
+
+(defun aggregate-local-variables (literal context)
+  "The local variables of the aggregate LITERAL (file header): those of its
+TERM and LITs that do not occur in CONTEXT outside LITERAL. CONTEXT is the
+RULE, the rule form, or the list of literals (a pattern) that holds LITERAL
+itself (EQ). First-occurrence order."
+  (let ((outside (%variables-outside (if (typep context 'rule) (rule-form context) context)
+                                     literal)))
+    (remove-if (lambda (v) (member v outside)) (%aggregate-inner-variables literal))))
+
+(defun aggregate-group-variables (literal context)
+  "The group variables of the aggregate LITERAL in CONTEXT (as for
+AGGREGATE-LOCAL-VARIABLES): those of its TERM and LITs that also occur
+outside it. First-occurrence order."
+  (let ((outside (%variables-outside (if (typep context 'rule) (rule-form context) context)
+                                     literal)))
+    (remove-if-not (lambda (v) (member v outside)) (%aggregate-inner-variables literal))))
+
+(defun rule-variables (rule-or-body)
+  "The variables of a RULE (or of a list of body literals, a pattern) in
+first-occurrence order over its form, without the local variables of its
+aggregates. Proof bindings and query answers have one entry per rule
+variable."
+  (multiple-value-bind (form body)
+      (if (typep rule-or-body 'rule)
+          (values (rule-form rule-or-body) (rule-body rule-or-body))
+          (values rule-or-body rule-or-body))
+    (let ((locals '()))
+      (dolist (lit body)
+        (when (aggregate-literal-p lit)
+          (setf locals (append (aggregate-local-variables lit form) locals))))
+      (if locals
+          (remove-if (lambda (v) (member v locals)) (atom-variables form))
+          (atom-variables form)))))
 
 (defun %parse-rule (form name properties program)
   (let ((given form))
@@ -184,6 +344,10 @@ as the caller wrote it."
              (setf head-form (car parts) body '()))
             (t (fail "a rule has exactly one head before :-")))
       (dolist (lit body)
+        (when (and (%aggregate-form-p lit) (%aggregate-problem lit))
+          (fail (format nil "~S: ~A" lit (%aggregate-problem lit))))
+        (when (and (not-literal-p lit) (consp (cdr lit)) (%aggregate-form-p (second lit)))
+          (fail (format nil "~S: an aggregate cannot be negated; use (aggregate :count 0 …)" lit)))
         (unless (body-literal-p lit)
           (fail (%with-hint
                  (format nil "~S is not a body literal (atom, built-in or (not …))" lit)
@@ -278,16 +442,32 @@ literals read as a headless query. NIL when safe."
       (if (typep rule-or-body 'rule)
           (values (rule-body rule-or-body) (rule-form rule-or-body))
           (values rule-or-body rule-or-body))
-    (let ((bound (bound-variables body)))
-      (remove-if (lambda (v) (member v bound)) (atom-variables form)))))
+    (let* ((bound (bound-variables body form))
+           (unsafe (remove-if (lambda (v) (member v bound)) (rule-variables rule-or-body))))
+      ;; Inside each aggregate: the locals, the group taken as bound.
+      (dolist (lit body)
+        (when (aggregate-literal-p lit)
+          (let ((inner (bound-variables (aggregate-body lit) (aggregate-body lit)
+                                        (aggregate-group-variables lit form))))
+            (dolist (v (%aggregate-inner-variables lit))
+              (unless (member v inner) (pushnew v unsafe))))))
+      (if unsafe
+          (remove-if-not (lambda (v) (member v unsafe)) (atom-variables form))
+          '()))))
 
-(defun bound-variables (body)
-  "The variables BODY binds: those of its positive atoms, then, to a
-fixpoint, the other side of each un-negated (= A B) whose one side is a
-constant or bound."
-  (let ((bound (atom-variables (remove-if-not #'logic-atom-p body)))
+(defun bound-variables (body &optional (form body) initial)
+  "The variables BODY binds, starting from INITIAL: those of its positive
+atoms, then, to a fixpoint, the other side of each un-negated (= A B) whose
+one side is a constant or bound, and the RESULT of each aggregate whose
+group variables (in FORM, the rule form or BODY) are all bound."
+  (let ((bound (union (copy-list initial)
+                      (atom-variables (remove-if-not #'logic-atom-p body))))
         (equalities (remove-if-not (lambda (l) (and (builtin-literal-p l) (named-p (car l) "=")))
-                                   body)))
+                                   body))
+        (aggregates (loop for l in body
+                          when (aggregate-literal-p l)
+                            collect (cons (aggregate-result l)
+                                          (aggregate-group-variables l form)))))
     (flet ((known-p (x) (or (logic-constant-p x) (member x bound))))
       (loop
         (let ((changed nil))
@@ -297,6 +477,11 @@ constant or bound."
                      (push b bound) (setf changed t))
                     ((and (logic-variable-p a) (not (member a bound)) (known-p b))
                      (push a bound) (setf changed t)))))
+          (dolist (a aggregates)
+            (let ((r (car a)))
+              (when (and (logic-variable-p r) (not (member r bound))
+                         (every #'known-p (cdr a)))
+                (push r bound) (setf changed t))))
           (unless changed (return bound)))))))
 
 (defun stratify (rules)
@@ -310,24 +495,38 @@ no empty list.
 
 Signals LOGIC-UNSTRATIFIABLE when a negative edge lies inside a strongly
 connected component: RULE is the first rule in RULES that has such an edge,
-CYCLE the relations of that component sorted by TERM<."
-  (multiple-value-bind (strata bad-rule cycle) (%strata rules)
+CYCLE the relations of that component sorted by TERM<. When that edge comes
+from an aggregate, the condition is a LOGIC-AGGREGATE-CYCLE."
+  (multiple-value-bind (strata bad-rule cycle kind) (%strata rules)
     (when bad-rule
-      (error 'logic-unstratifiable :rule bad-rule :cycle cycle))
+      (error (%unstratifiable-type kind) :rule bad-rule :cycle cycle))
     strata))
 
-(defun %literal-atom (lit)
-  "The atom of a body literal and whether it is negated; NIL for built-ins."
-  (cond ((logic-atom-p lit) (values lit nil))
-        ((and (not-literal-p lit) (logic-atom-p (second lit))) (values (second lit) t))
-        (t (values nil nil))))
+(defun %unstratifiable-type (kind)
+  "The condition type for a bad edge of KIND (:NOT or :AGGREGATE)."
+  (if (eq kind :aggregate) 'logic-aggregate-cycle 'logic-unstratifiable))
+
+(defun %literal-atoms (lit)
+  "The atoms a body literal reads, as a list of (ATOM . KIND), KIND NIL
+(positive), :NOT or :AGGREGATE (every atom inside an aggregate, negated or
+not). NIL for built-ins."
+  (cond ((logic-atom-p lit) (list (cons lit nil)))
+        ((and (not-literal-p lit) (logic-atom-p (second lit))) (list (cons (second lit) :not)))
+        ((aggregate-literal-p lit)
+         (loop for inner in (aggregate-body lit)
+               for atom = (cond ((logic-atom-p inner) inner)
+                                ((and (not-literal-p inner) (logic-atom-p (second inner)))
+                                 (second inner)))
+               when atom collect (cons atom :aggregate)))
+        (t '())))
 
 (defun %strata (rules)
-  "STRATIFY without signalling: (values STRATA BAD-RULE CYCLE). BAD-RULE is
-NIL when RULES are stratifiable."
+  "STRATIFY without signalling: (values STRATA BAD-RULE CYCLE KIND). BAD-RULE
+is NIL when RULES are stratifiable; KIND is the bad edge's, :NOT or
+:AGGREGATE."
   (let ((node-set (make-hash-table :test 'eq))
         (nodes '())
-        (edges '()))                    ; (FROM TO NEGATIVE RULE)
+        (edges '()))                    ; (FROM TO KIND RULE), KIND NIL, :NOT or :AGGREGATE
     ;; Linear in the rules: nodes in a hash set, not a list (logic-protocol#5).
     (flet ((node (r) (setf (gethash r node-set) t)))
       (dolist (rule rules)
@@ -335,12 +534,11 @@ NIL when RULES are stratifiable."
               (edge-p (member (rule-kind rule) '(:normal :choice))))
           (mapc #'node heads)
           (dolist (lit (rule-body rule))
-            (multiple-value-bind (atom negative) (%literal-atom lit)
-              (when atom
-                (node (atom-relation atom))
-                (when edge-p
-                  (dolist (h heads)
-                    (push (list (atom-relation atom) h negative rule) edges)))))))))
+            (loop for (atom . kind) in (%literal-atoms lit)
+                  do (node (atom-relation atom))
+                     (when edge-p
+                       (dolist (h heads)
+                         (push (list (atom-relation atom) h kind rule) edges))))))))
     (setf nodes (sort (loop for r being the hash-keys of node-set collect r) #'term<)
           edges (nreverse edges))
     (let ((succ (make-hash-table :test 'eq))
@@ -388,7 +586,8 @@ NIL when RULES are stratifiable."
             (values nil (fourth e)
                     (sort (copy-list (nth (- (length components) 1 (gethash (first e) component))
                                           components))
-                          #'term<)))))
+                          #'term<)
+                    (third e)))))
       ;; Strata: components in topological order (reverse of emission).
       (let ((level (make-hash-table :test 'eq)) ; component id -> stratum
             (incoming (make-hash-table :test 'eq)))

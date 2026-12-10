@@ -82,7 +82,8 @@ them without duplicates. Floats are read with EXACT-FORM first."
 
 (defun %rule-feature (backend rule)
   "The feature BACKEND lacks for RULE, or NIL. The kind's feature is checked
-first (:WEAK needs :WEAK-CONSTRAINTS), then negation."
+first (:WEAK needs :WEAK-CONSTRAINTS), then negation (also inside an
+aggregate), then aggregates."
   (let ((features (backend-features backend)))
     (flet ((lacks (f) (not (member f features))))
       (or (ecase (rule-kind rule)
@@ -91,10 +92,22 @@ first (:WEAK needs :WEAK-CONSTRAINTS), then negation."
             (:choice (and (lacks :choice) :choice))
             (:constraint (and (lacks :constraint) :constraint))
             (:weak (and (lacks :weak-constraints) :weak-constraints)))
-          (and (some #'not-literal-p (rule-body rule))
-               (lacks :stratified-negation)
-               (lacks :unstratified-negation)
-               :stratified-negation)))))
+          (%body-feature features (rule-body rule))))))
+
+(defun %body-feature (features body)
+  "The feature (of negation, then aggregates) FEATURES lack for BODY, or NIL."
+  (flet ((lacks (f) (not (member f features))))
+    (or (and (some (lambda (lit)
+                     (or (not-literal-p lit)
+                         (and (aggregate-literal-p lit)
+                              (some #'not-literal-p (aggregate-body lit)))))
+                   body)
+             (lacks :stratified-negation)
+             (lacks :unstratified-negation)
+             :stratified-negation)
+        (and (some #'aggregate-literal-p body)
+             (lacks :aggregates)
+             :aggregates))))
 
 (defun %check-rule (program backend item)
   "Run ADD-RULES' per-rule checks on ITEM (a form or a RULE) in order: parse,
@@ -112,8 +125,8 @@ feature, safety. Return the RULE."
 
 (defun %first-unstratifiable (earlier batch)
   "NIL when EARLIER followed by BATCH (lists of rules) is stratifiable. Else
-(values K CYCLE): K the least index such that EARLIER plus the first K+1
-rules of BATCH are not, CYCLE what %STRATA reports for that prefix. A prefix
+(values K CYCLE KIND): K the least index such that EARLIER plus the first K+1
+rules of BATCH are not, CYCLE and KIND what %STRATA reports for that prefix. A prefix
 of a stratifiable list is stratifiable, so one %STRATA call settles the
 usual case and a binary search over prefixes finds K."
   (let ((all (append earlier batch)))
@@ -125,7 +138,10 @@ usual case and a binary search over prefixes finds K."
                  (if (nth-value 1 (%strata (append earlier (subseq batch 0 (1+ mid)))))
                      (setf hi mid)
                      (setf lo (1+ mid)))))
-      (values lo (nth-value 2 (%strata (append earlier (subseq batch 0 (1+ lo)))))))))
+      (multiple-value-bind (strata rule cycle kind)
+          (%strata (append earlier (subseq batch 0 (1+ lo))))
+        (declare (ignore strata rule))
+        (values lo cycle kind)))))
 
 (defun %migrate (program backend meter)
   "A state on BACKEND holding PROGRAM's committed rules and base facts.
@@ -157,11 +173,16 @@ LOGIC-UNSAFE-RULE when unsafe. Floats are read with EXACT-FORM first."
                     (t (error 'logic-syntax-error
                               :form pattern :program program
                               :reason (%with-hint
-                                       "a pattern is an atom, a built-in, (not …) or (and LIT...)"
+                                       "a pattern is an atom, a built-in, (not …), an aggregate or (and LIT...)"
                                        (%first-bad-literal pattern)))))))
     (let ((unsafe (rule-unsafe-variables body)))
       (when unsafe
         (error 'logic-unsafe-rule :rule nil :form pattern :variables unsafe :program program)))
+    (let* ((backend (program-backend program))
+           (feature (%body-feature (backend-features backend) body)))
+      (when feature
+        (error 'logic-unsupported-rule :rule nil :feature feature :backend backend
+                                       :program program)))
     body))
 
 (defun %call-with-assumptions (program facts meter thunk)
@@ -177,7 +198,7 @@ not written."
 (defun %query (program pattern limit budget assume)
   (let* ((body (%pattern-body program pattern))
          (assume (%check-facts program assume))
-         (variables (atom-variables body))
+         (variables (rule-variables body))
          (meter (%meter budget :query program variables)))
     (%call-with-assumptions
      program assume meter
@@ -269,11 +290,11 @@ PROGRAM-RULES. Returns the DELTA."
               (loop
                 (when (member :unstratified-negation (backend-features backend))
                   (return))
-                (multiple-value-bind (k cycle) (%first-unstratifiable (program-rules program) new)
+                (multiple-value-bind (k cycle kind) (%first-unstratifiable (program-rules program) new)
                   (unless k (return))
                   (let ((rule (nth k new)))
                     (restart-case
-                        (error 'logic-unstratifiable :rule rule :cycle cycle :program program)
+                        (error (%unstratifiable-type kind) :rule rule :cycle cycle :program program)
                       (drop-rule ()
                         :report "Leave this rule out and go on with the rest."
                         (setf new (append (subseq new 0 k) (nthcdr (1+ k) new))))

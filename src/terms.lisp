@@ -23,7 +23,8 @@
 ;;; - Relations are identified by the symbol (EQ). Atoms of one relation with
 ;;;   different argument counts never match each other.
 ;;; - Reserved names, by SYMBOL-NAME in any package: NOT, NEXT, CHOICE, WEAK,
-;;;   AND, RULE, =, /=, <, <=, >, >=, GLOB, PREFIX. They are never relations.
+;;;   AGGREGATE, AND, RULE, =, /=, <, <=, >, >=, GLOB, PREFIX. They are never
+;;;   relations. (AGGREGATE since 0.7.0: (aggregate …) is an aggregate literal.)
 ;;;   (WEAK since 0.2.0: (weak …) is the head of a weak constraint, so a
 ;;;   relation named WEAK is no longer an atom, in rules, facts or patterns.)
 ;;;
@@ -35,7 +36,8 @@
 ;;; smaller.
 
 (defparameter +reserved-names+
-  '("NOT" "NEXT" "CHOICE" "WEAK" "AND" "RULE" "=" "/=" "<" "<=" ">" ">=" "GLOB" "PREFIX"))
+  '("NOT" "NEXT" "CHOICE" "WEAK" "AGGREGATE" "AND" "RULE"
+    "=" "/=" "<" "<=" ">" ">=" "GLOB" "PREFIX"))
 
 (defparameter +reserved-relation-names+ (copy-list +reserved-names+)
   "The names no relation may have (by SYMBOL-NAME, any package): a list of
@@ -57,6 +59,7 @@ patterns that use one as a relation signal LOGIC-SYNTAX-ERROR naming it.")
         ((string= name "CHOICE") "choice heads: (rule (choice LO HI ATOM…) :- …)")
         ((string= name "WEAK") "weak-constraint heads: (rule (weak COST TERM…) :- …)")
         ((string= name "NOT") "negation: (not ATOM)")
+        ((string= name "AGGREGATE") "aggregates: (aggregate OP RESULT [TERM] LIT…)")
         ((string= name "AND") "patterns: (and LIT…)")
         ((string= name "RULE") "rule forms: (rule HEAD :- LIT…)")
         (t (format nil "the built-in (~A A B)" name))))

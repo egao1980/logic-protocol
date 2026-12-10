@@ -20,8 +20,22 @@
 ;;; (not ATOM) literals, in body order; BUILTINS the instantiated built-in
 ;;; literals (including (not BUILTIN)), in body order; BINDINGS the alist
 ;;; of every rule variable to its value, first-occurrence order in the rule
-;;; form. TRUNCATED is T only on a node EXPLAIN :DEPTH (TRUNCATE-PROOF) cut:
-;;; a derived fact shown without its premises.
+;;; form (RULE-VARIABLES: aggregate locals left out). AGGREGATES one
+;;; AGGREGATE-STEP per aggregate literal, in body order (0.7.0). TRUNCATED is
+;;; T only on a node EXPLAIN :DEPTH (TRUNCATE-PROOF) cut: a derived fact
+;;; shown without its premises.
+;;;
+;;; AGGREGATE-STEP: one aggregate literal of a proof step, shown as one node
+;;; however many facts it read. LITERAL is the literal with the step's
+;;; bindings applied (group variables and RESULT; the locals stay
+;;; variables). VALUE is the aggregate's value, COUNT the number of
+;;; solutions. WITNESSES lists solutions, each as the list of its positive
+;;; LITs instantiated (inner body order): for :MIN and :MAX the solutions
+;;; whose TERM is the value, for :COUNT and :SUM all of them; distinct,
+;;; sorted (lexicographic FACT<), at most +AGGREGATE-WITNESS-LIMIT+ of them.
+;;; The witness facts are in lower strata; EXPLAIN them for their proofs.
+;;; They are not premises: PROOF-HEIGHT and PROOF-BASE-FACTS do not follow
+;;; them.
 ;;;
 ;;; A backend may share subproofs (EQ: one node per fact, however often it is
 ;;; used; logic-backend-datalog does). PROOF-HEIGHT, PROOF-BASE-FACTS and
@@ -75,9 +89,27 @@ them to the fragments it re-renders."
    (negated :initarg :negated :initform '() :reader proof-negated)
    (builtins :initarg :builtins :initform '() :reader proof-builtins)
    (bindings :initarg :bindings :initform '() :reader proof-bindings)
+   (aggregates :initarg :aggregates :initform '() :reader proof-aggregates
+               :documentation "One AGGREGATE-STEP per aggregate literal of
+the rule body, in body order (0.7.0).")
    (truncated :initarg :truncated :initform nil :reader proof-truncated-p
               :documentation "T on a node EXPLAIN :DEPTH cut: a derived fact
 whose premises are left out (PREMISES NIL; the other slots as usual).")))
+
+(defconstant +aggregate-witness-limit+ 8
+  "The most witnesses an AGGREGATE-STEP lists.")
+
+(defclass aggregate-step ()
+  ((literal :initarg :literal :reader aggregate-step-literal)
+   (value :initarg :value :reader aggregate-step-value)
+   (count :initarg :count :reader aggregate-step-count)
+   (witnesses :initarg :witnesses :initform '() :reader aggregate-step-witnesses))
+  (:documentation "One aggregate literal of a proof step (see the file header)."))
+
+(defmethod print-object ((a aggregate-step) stream)
+  (print-unreadable-object (a stream :type t)
+    (format stream "~S = ~S (~D solution~:P)"
+            (aggregate-step-literal a) (aggregate-step-value a) (aggregate-step-count a))))
 
 (defmethod print-object ((p proof) stream)
   (print-unreadable-object (p stream :type t)
@@ -154,6 +186,7 @@ deeper than DEPTH comes back as it is."
                                             :negated (proof-negated p)
                                             :builtins (proof-builtins p)
                                             :bindings (proof-bindings p)
+                                            :aggregates (proof-aggregates p)
                                             :truncated (>= d depth)))))))))
       (cut proof 0))))
 

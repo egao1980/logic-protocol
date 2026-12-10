@@ -5,6 +5,7 @@
 ;;;
 ;;; Restarts, and who establishes them:
 ;;;
+;;;   (LOGIC-AGGREGATE-CYCLE is a LOGIC-UNSTRATIFIABLE and gets its restarts.)
 ;;;   DROP-RULE    ADD-RULE / ADD-RULES, around each rule, for LOGIC-SYNTAX-ERROR,
 ;;;                LOGIC-UNSAFE-RULE, LOGIC-UNSTRATIFIABLE and
 ;;;                LOGIC-UNSUPPORTED-RULE: leave that rule out and go on with
@@ -57,6 +58,17 @@
 the negative edge, sorted by TERM<."))
   (:report (lambda (c s)
              (format s "Rule ~S closes a cycle through negation over ~{~S~^, ~}"
+                     (and (logic-error-rule c) (rule-form (logic-error-rule c)))
+                     (logic-error-cycle c)))))
+
+(define-condition logic-aggregate-cycle (logic-unstratifiable)
+  ()
+  (:documentation "A LOGIC-UNSTRATIFIABLE whose cycle runs through an
+aggregate: a relation read inside an aggregate depends on the rule's head
+(0.7.0). Same slots and restarts.")
+  (:report (lambda (c s)
+             (format s "Rule ~S aggregates through recursion over ~{~S~^, ~}: a relation read ~
+                        inside an aggregate must not depend on the head"
                      (and (logic-error-rule c) (rule-form (logic-error-rule c)))
                      (logic-error-cycle c)))))
 
