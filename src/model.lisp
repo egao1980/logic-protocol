@@ -61,20 +61,52 @@
 ;;; that does not hold.
 
 (defclass delta ()
-  ((added :initarg :added :initform '() :reader delta-added)
-   (removed :initarg :removed :initform '() :reader delta-removed)))
+  ((added :initarg :added :initform '())
+   (removed :initarg :removed :initform '())
+   (sorted :initarg :sorted :initform t
+           :documentation "NIL: ADDED and REMOVED are to be sorted and
+deduplicated (SORT-FACTS) on the first read (0.8.0, logic-protocol#21).")))
 
 (defun make-delta (&key added removed)
   "A DELTA with the lists given as they are (backends return these; the
 protocol sorts them before handing a delta to the caller)."
   (make-instance 'delta :added added :removed removed))
 
+(defun %lazy-sorted-delta (added removed)
+  "A DELTA whose lists are ADDED and REMOVED sorted by FACT< without
+duplicates, sorted only when first read: most callers of UPDATE never read
+the delta (logic-protocol#21)."
+  (make-instance 'delta :added added :removed removed :sorted nil))
+
+(defun %ensure-sorted (delta)
+  "Sort DELTA's lists once. Two threads reading a fresh delta at once may
+both sort it; both write the same lists, and SORTED is set last."
+  (unless (slot-value delta 'sorted)
+    (let ((added (sort-facts (slot-value delta 'added)))
+          (removed (sort-facts (slot-value delta 'removed))))
+      (setf (slot-value delta 'added) added
+            (slot-value delta 'removed) removed)
+      #+sbcl (sb-thread:barrier (:write))
+      (setf (slot-value delta 'sorted) t)))
+  delta)
+
+(defgeneric delta-added (delta)
+  (:documentation "The facts DELTA adds to the model.")
+  (:method ((delta delta))
+    (slot-value (%ensure-sorted delta) 'added)))
+
+(defgeneric delta-removed (delta)
+  (:documentation "The facts DELTA removes from the model.")
+  (:method ((delta delta))
+    (slot-value (%ensure-sorted delta) 'removed)))
+
 (defmethod print-object ((d delta) stream)
   (print-unreadable-object (d stream :type t)
     (format stream "+~D -~D" (length (delta-added d)) (length (delta-removed d)))))
 
 (defun delta-empty-p (delta)
-  (and (null (delta-added delta)) (null (delta-removed delta))))
+  "Does DELTA change nothing? (Never sorts it.)"
+  (and (null (slot-value delta 'added)) (null (slot-value delta 'removed))))
 
 (defun delta-relations (delta)
   "The relations of the facts in DELTA, each once, sorted by TERM<. L3 maps

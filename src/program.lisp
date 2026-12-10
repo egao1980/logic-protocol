@@ -65,19 +65,25 @@ and nothing is written to the program before they return) and return VALUE."
     meter))
 
 (defun %sorted-delta (delta)
-  (make-delta :added (sort-facts (delta-added delta))
-              :removed (sort-facts (delta-removed delta))))
+  "DELTA, from a backend, as the caller gets it: sorted when first read."
+  (%lazy-sorted-delta (delta-added delta) (delta-removed delta)))
 
 (defun %check-facts (program facts)
   "Signal LOGIC-SYNTAX-ERROR unless FACTS is a list of ground atoms; return
-them without duplicates. Floats are read with EXACT-FORM first."
+them without duplicates. Floats are read with EXACT-FORM first. A relation
+is checked once per call (GROUND-ATOM-P on its first fact, then only the
+arguments of the others)."
   (setf facts (exact-form facts))
   (unless (and (listp facts) (proper-list-p facts))
     (error 'logic-syntax-error :form facts :reason "expected a list of facts" :program program))
-  (dolist (f facts)
-    (unless (ground-atom-p f)
-      (error 'logic-syntax-error :form f :reason (%with-hint "a fact is a ground atom" f)
-                                 :program program)))
+  (let ((relations (make-hash-table :test 'eq)))
+    (dolist (f facts)
+      (unless (if (and (consp f) (gethash (car f) relations))
+                  (and (proper-list-p f) (every #'logic-constant-p (cdr f)))
+                  (and (ground-atom-p f)
+                       (setf (gethash (car f) relations) t)))
+        (error 'logic-syntax-error :form f :reason (%with-hint "a fact is a ground atom" f)
+                                   :program program))))
   (%dedupe facts))
 
 (defun %rule-feature (backend rule)
@@ -311,6 +317,33 @@ PROGRAM-RULES. Returns the DELTA."
                       (program-state program) state
                       (program-rules program) (append (program-rules program) new))
                 (%sorted-delta delta)))))))))
+
+(defun copy-program (program &key facts budget)
+  "A new program with PROGRAM's backend, rules, base facts, model and time
+step, then (UPDATE :ASSERT FACTS) on it under BUDGET (0.8.0). Writes to
+either program leave the other alone. PROGRAM is only read, so this is a
+read like QUERY: many threads may copy one program at once.
+
+This is how one rule set is evaluated against many independent fact sets
+and each result kept as a program (EXPLAIN, several queries, later
+updates): build a rules-only program once, then copy it per fact set. The
+copy costs about what the backend needs to share or copy the state
+(BACKEND-COPY-STATE), not a re-parse and re-check of the rules. For a
+single read, QUERY with :ASSUME is cheaper still. A budget exceeded in the
+update signals LOGIC-BUDGET-EXCEEDED; its USE-VALUE returns the value given
+instead of the copy."
+  (let* ((facts (%check-facts program facts))
+         (backend (program-backend program))
+         (copy (make-instance 'program
+                              :backend backend
+                              :state (backend-copy-state backend (program-state program)
+                                                         (program-rules program)))))
+    (setf (program-rules copy) (copy-list (program-rules program))
+          (program-time copy) (program-time program))
+    (with-use-value
+      (when facts
+        (backend-update backend (program-state copy) facts '() (%meter budget :update copy)))
+      copy)))
 
 (defun add-rule (program rule &key budget)
   "(ADD-RULES PROGRAM (LIST RULE)). Returns the DELTA."

@@ -1,5 +1,5 @@
 (defsystem "logic-protocol"
-  :version "0.7.0"
+  :version "0.8.0"
   :description "CLOS logic protocol for cl-stack: facts, rules, queries, incremental update, proofs (Track L)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -34,7 +34,8 @@
                (:file "weak-test")
                (:file "concurrency-test")
                (:file "real-test")
-               (:file "aggregate-test"))
+               (:file "aggregate-test")
+               (:file "copy-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
@@ -61,4 +62,5 @@
                (:file "weak-test")
                (:file "concurrency-test")
                (:file "real-test")
-               (:file "aggregate-test")))
+               (:file "aggregate-test")
+               (:file "copy-test")))

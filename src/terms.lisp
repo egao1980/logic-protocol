@@ -108,18 +108,31 @@ A float is not one: the front functions read it with EXACT-FORM first."
   #+sbcl (not (or (sb-ext:float-infinity-p x) (sb-ext:float-nan-p x)))
   #-sbcl (and (= x x) (<= (abs x) most-positive-long-float)))
 
-(defun exact-form (form)
-  "FORM with every finite float read exactly, as (RATIONAL X); everything
-else as it is. FORM is not modified; a form with no float comes back EQ.
-The front functions call it on their input (see the file header)."
+(defun %finite-float-in-p (form)
+  "Does FORM hold a finite float? Walks list spines in a loop."
+  (loop
+    (cond ((consp form)
+           (when (%finite-float-in-p (car form)) (return t))
+           (setf form (cdr form)))
+          (t (return (and (floatp form) (%finite-float-p form)))))))
+
+(defun %exact-form (form)
   (cond ((and (floatp form) (%finite-float-p form)) (rational form))
         ((consp form)
-         (let ((a (exact-form (car form)))
-               (d (exact-form (cdr form))))
+         (let ((a (%exact-form (car form)))
+               (d (%exact-form (cdr form))))
            (if (and (eq a (car form)) (eq d (cdr form)))
                form
                (cons a d))))
         (t form)))
+
+(defun exact-form (form)
+  "FORM with every finite float read exactly, as (RATIONAL X); everything
+else as it is. FORM is not modified; a form with no float comes back EQ.
+The front functions call it on their input (see the file header)."
+  (if (%finite-float-in-p form)
+      (%exact-form form)
+      form))
 
 (defun %non-finite-float (form)
   "The first NaN or infinity in FORM, or NIL."
@@ -219,7 +232,7 @@ Semantics (all arguments bound when evaluated):
 
 (defun %dedupe (list)
   "A fresh list of LIST without EQUAL duplicates, first occurrence kept."
-  (let ((seen (make-hash-table :test 'equal)) (out '()))
+  (let ((seen (make-hash-table :test 'equal :size (max 16 (length list)))) (out '()))
     (dolist (x list (nreverse out))
       (unless (gethash x seen)
         (setf (gethash x seen) t)
