@@ -12,11 +12,16 @@
    #:rule-choice-bounds #:rule-name #:rule-properties #:rule-form
    #:rule-weight #:rule-level #:rule-terms
    #:rule-head-atoms #:rule-unsafe-variables #:stratify
+   #:rule-variables #:aggregate-literal-p #:aggregate-operator #:aggregate-result
+   #:aggregate-term #:aggregate-body #:aggregate-group-variables
+   #:aggregate-local-variables
    ;; model (model.lisp)
    #:delta #:make-delta #:delta-added #:delta-removed #:delta-empty-p #:delta-relations
    #:proof #:proof-fact #:proof-rule #:proof-premises #:proof-negated #:proof-builtins
-   #:proof-bindings #:proof-base-p #:proof-height #:proof-base-facts
+   #:proof-bindings #:proof-aggregates #:proof-base-p #:proof-height #:proof-base-facts
    #:proof-rules #:proof-truncated-p #:truncate-proof
+   #:aggregate-step #:aggregate-step-literal #:aggregate-step-value
+   #:aggregate-step-count #:aggregate-step-witnesses #:+aggregate-witness-limit+
    #:why-not #:why-not-fact #:why-not-reasons
    #:why-not-reason #:reason-rule #:reason-literal #:reason-index
    ;; budgets (budget.lisp)
@@ -27,7 +32,7 @@
    #:logic-error #:logic-error-program
    #:logic-syntax-error #:logic-error-form #:logic-error-reason
    #:logic-unsafe-rule #:logic-error-rule #:logic-error-variables
-   #:logic-unstratifiable #:logic-error-cycle
+   #:logic-unstratifiable #:logic-error-cycle #:logic-aggregate-cycle
    #:logic-unsupported-rule #:logic-error-feature #:logic-error-backend
    #:logic-budget-exceeded #:logic-error-budget #:logic-error-steps
    #:logic-error-operation #:logic-error-partial

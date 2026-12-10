@@ -151,7 +151,7 @@ and return (values INSTANCES GROUNDINGS) as the file header defines them."
         (seen (make-hash-table :test 'equal)))      ; (instance . grounding) -> T
     (dolist (rule rules)
       (let* ((body (rule-body rule))
-             (variables (atom-variables body)))
+             (variables (rule-variables body)))
         ;; PARTIAL belongs to the body being evaluated.
         (setf (%meter-variables meter) variables
               (budget-meter-partial-function meter) nil)

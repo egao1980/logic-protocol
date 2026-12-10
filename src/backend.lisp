@@ -34,6 +34,8 @@
 ;;;   :WEAK-CONSTRAINTS      :WEAK rules (ASP weak constraints, L5). A
 ;;;                          backend without it still serves WEAK-INSTANCES,
 ;;;                          which only queries the model (weak.lisp)
+;;;   :AGGREGATES            (aggregate …) literals in rule bodies and query
+;;;                          patterns (0.7.0, rules.lisp)
 ;;;   :INCREMENTAL           UPDATE costs in proportion to the change, not
 ;;;                          to the whole model (informational)
 
