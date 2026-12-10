@@ -120,3 +120,24 @@ it with something cheaper, such as an overlay over STATE.")
               (backend-update backend fresh (%dedupe base) '() setup))
             (backend-update backend fresh new '() meter)
             fresh)))))
+
+(defgeneric backend-copy-state (backend state rules)
+  (:documentation "A new state holding STATE's rules and base facts, with
+the same model, that shares nothing a write to either can change (0.8.0,
+COPY-PROGRAM). RULES are the program's rules (the ones STATE holds). STATE
+must not change, and other threads may be reading STATE meanwhile; this is
+a read. Unbudgeted.
+
+The default method builds it: BACKEND-MAKE-STATE, BACKEND-ADD-RULES of
+RULES, BACKEND-UPDATE of STATE's base facts, on an unlimited meter. A
+backend overrides it with something cheaper, such as sharing the compiled
+rules.")
+  (:method ((backend logic-backend) state rules)
+    (let ((fresh (backend-make-state backend))
+          (setup (make-budget-meter :unlimited :update))
+          (base (backend-base-facts backend state)))
+      (when rules
+        (backend-add-rules backend fresh rules setup))
+      (when base
+        (backend-update backend fresh (%dedupe base) '() setup))
+      fresh)))

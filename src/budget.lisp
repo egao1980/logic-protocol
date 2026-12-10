@@ -81,9 +81,16 @@ under the budget DESIGNATOR. The wall-clock limit starts now."
 VARIABLES, without duplicates, sorted by their values in VARIABLES order
 with TERM<."
   (let ((projected (mapcar (lambda (a)
-                             (mapcar (lambda (v) (cons v (cdr (assoc v a)))) variables))
+                             ;; An answer already in VARIABLES order is kept.
+                             (if (and (= (length a) (length variables))
+                                      (every (lambda (b v) (eq (car b) v)) a variables))
+                                 a
+                                 (mapcar (lambda (v) (cons v (cdr (assoc v a)))) variables)))
                            answers)))
-    (stable-sort (%dedupe projected) #'%terms< :key (lambda (a) (mapcar #'cdr a)))))
+    ;; Each answer's values computed once, not once per comparison.
+    (mapcar #'cdr
+            (stable-sort (mapcar (lambda (a) (cons (mapcar #'cdr a) a)) (%dedupe projected))
+                         #'%terms< :key #'car))))
 
 (defun %partial-answers (meter)
   (let ((fn (budget-meter-partial-function meter)))
