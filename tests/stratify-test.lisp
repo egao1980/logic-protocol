@@ -159,19 +159,34 @@ derives (rI ?x) from (rJ ?x) and not (rK ?x) for J, K < I."
                   `(rule (,head ?x) :- (,pos ?x) (d ?x) (not (,neg ?x))))))
 
 (defun build-seconds (rules)
-  "Seconds of run time to build a mock program from RULES, measured over
-enough repetitions to see the clock tick."
-  (let ((start (get-internal-run-time))
+  "Seconds of real time per build of a mock program from RULES, over one
+window of at least 0.1 s (so a coarse clock tick is small next to it). A
+full GC first, where the Lisp has one, so garbage from earlier windows is
+not collected inside this one."
+  #+sbcl (sb-ext:gc :full t)
+  (let ((start (get-internal-real-time))
         (runs 0))
     (loop do (make-program :backend (make-mock) :rules rules :budget :unlimited)
              (incf runs)
-          until (> (- (get-internal-run-time) start) (* internal-time-units-per-second 1/5)))
-    (/ (- (get-internal-run-time) start) internal-time-units-per-second runs)))
+          until (> (- (get-internal-real-time) start) (* internal-time-units-per-second 1/10)))
+    (/ (- (get-internal-real-time) start) internal-time-units-per-second runs)))
+
+(defun best-build-seconds (small large &key (trials 7))
+  "(values SMALL-SECONDS LARGE-SECONDS): the least BUILD-SECONDS of each rule
+list over TRIALS windows, alternating, so a GC pause, a slow clock tick or
+a busy machine in one window does not decide the ratio (logic-protocol#17)."
+  (let ((best-small nil) (best-large nil))
+    (loop repeat trials
+          do (let ((s (build-seconds small))
+                   (l (build-seconds large)))
+               (setf best-small (if best-small (min best-small s) s)
+                     best-large (if best-large (min best-large l) l))))
+    (values best-small best-large)))
 
 (deftest add-rules-is-linear-in-the-batch
-  (let* ((small (build-seconds (layered-rules 250)))
-         (large (build-seconds (layered-rules 1000)))
-         (ratio (/ large (max small 1d-9))))
-    ;; Linear: about 4; one stratification per rule: about 16 or more.
-    (ok (< ratio 9) (format nil "1000 rules / 250 rules: ~,1F (~,4Fs / ~,4Fs)"
-                            ratio large small))))
+  (multiple-value-bind (small large)
+      (best-build-seconds (layered-rules 250) (layered-rules 1000))
+    (let ((ratio (/ large (max small 1d-9))))
+      ;; Linear: about 4; one stratification per rule: about 16 or more.
+      (ok (< ratio 9) (format nil "1000 rules / 250 rules: ~,1F (best of 7: ~,4Fs / ~,4Fs)"
+                              ratio large small)))))
