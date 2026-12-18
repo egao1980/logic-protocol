@@ -27,8 +27,13 @@
 
 (deftest exact-form-round-trips-doubles
   (dolist (x '(0.1d0 0.33d0 0.9d0 1d-300 123456.789d0 -2.5d0))
-    (ok (= (float (exact-form x) 1d0) x))
-    (ok (eql (float (exact-form x) 1d0) x))))
+    (multiple-value-bind (mantissa exponent sign) (integer-decode-float x)
+      (let* ((exact (exact-form x))
+             (scale (expt (float-radix x) exponent)))
+        (ok (= exact (* sign mantissa scale)))
+        ;; ABCL rounds tiny ratios in FLOAT. Convert the exact significand
+        ;; first, then restore the exponent with SCALE-FLOAT.
+        (ok (eql (scale-float (float (/ exact scale) x) exponent) x))))))
 
 (deftest-parametrize real-order
     ((a b less)
