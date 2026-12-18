@@ -1,9 +1,9 @@
 (defsystem "logic-protocol"
-  :version "0.8.0"
+  :version "0.8.1"
   :description "CLOS logic protocol for cl-stack: facts, rules, queries, incremental update, proofs (Track L)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ()
+  :depends-on ((:version "atomic-protocol" "0.2.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
