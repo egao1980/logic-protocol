@@ -22,6 +22,14 @@
                               '(rule (a ?x) :- (n ?x) (not (b ?x)))))
              '((c n) (b) (a)))))
 
+(deftest stratify-many-components
+  ;; Each negative dependency forces one new stratum.
+  (let* ((names (loop for i below 300 collect (make-symbol (format nil "R~D" i))))
+         (rules (loop for previous in (cons 'seed names)
+                      for name in names
+                      collect (parse-rule `(rule (,name ?x) :- (base ?x) (not (,previous ?x)))))))
+    (ok (equal (stratify rules) (cons '(base seed) (mapcar #'list names))))))
+
 (deftest stratify-builtins-and-empty
   (ok (equal (stratify (rules '(rule (big ?x) :- (n ?x) (> ?x 10) (not (glob "a*" ?x)))))
              '((big n))))

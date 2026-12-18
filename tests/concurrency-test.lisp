@@ -39,3 +39,20 @@ or of the error it signalled."
         (format nil "~D threads x ~D calls, each sees only its own assumption: ~S"
                 *threads* *calls-per-thread* results))
     (ok (equal (program-base-facts p) '((base 1) (base 2))) "the program is unchanged")))
+
+(deftest concurrent-delta-readers
+  (let* ((program (mock-program))
+         (before '((p 3) (p 1) (p 2)))
+         (after '((q 2) (q 3) (q 1)))
+         (deltas (loop repeat 32
+                       do (update program :retract after :assert before)
+                       collect (update program :retract before :assert after)))
+         (results
+           (run-threads *threads*
+                        (lambda (i)
+                          (declare (ignore i))
+                          (loop for delta in deltas
+                                always (and (equal (delta-added delta) '((q 1) (q 2) (q 3)))
+                                            (equal (delta-removed delta) '((p 1) (p 2) (p 3)))))))))
+    (ok (every (lambda (result) (eq result t)) results)
+        (format nil "All readers see both lists sorted: ~S" results))))

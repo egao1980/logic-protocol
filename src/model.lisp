@@ -79,15 +79,16 @@ the delta (logic-protocol#21)."
   (make-instance 'delta :added added :removed removed :sorted nil))
 
 (defun %ensure-sorted (delta)
-  "Sort DELTA's lists once. Two threads reading a fresh delta at once may
-both sort it; both write the same lists, and SORTED is set last."
-  (unless (slot-value delta 'sorted)
-    (let ((added (sort-facts (slot-value delta 'added)))
-          (removed (sort-facts (slot-value delta 'removed))))
-      (setf (slot-value delta 'added) added
-            (slot-value delta 'removed) removed)
-      #+sbcl (sb-thread:barrier (:write))
-      (setf (slot-value delta 'sorted) t)))
+  "Publish both sorted lists before marking DELTA ready.
+Concurrent first readers may compute the same result independently."
+  (with-slots (added removed sorted) delta
+    (if sorted
+        (atomic-protocol:memory-barrier :read)
+        (progn
+          (psetf added (sort-facts added)
+                 removed (sort-facts removed))
+          (atomic-protocol:memory-barrier :write)
+          (setf sorted t))))
   delta)
 
 (defgeneric delta-added (delta)

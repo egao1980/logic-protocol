@@ -520,6 +520,30 @@ not). NIL for built-ins."
                when atom collect (cons atom :aggregate)))
         (t '())))
 
+(defun %group-strata (nodes edges component components)
+  "Assign a level to each component in topological order.
+Each member list doubles as the component's identity."
+  (let ((incoming (make-hash-table :test 'eq))
+        (levels (make-hash-table :test 'eq))
+        (highest -1))
+    (dolist (edge edges)
+      (let ((source (gethash (first edge) component))
+            (target (gethash (second edge) component)))
+        (unless (eq source target)
+          (push edge (gethash target incoming)))))
+    (dolist (group components)
+      (let ((level 0))
+        (dolist (edge (gethash group incoming))
+          (let ((predecessor (gethash (first edge) component))
+                (step (if (third edge) 1 0)))
+            (setf level (max level (+ (gethash predecessor levels) step)))))
+        (setf (gethash group levels) level
+              highest (max highest level))))
+    (let ((buckets (make-array (1+ highest) :initial-element nil)))
+      (dolist (node (reverse nodes))
+        (push node (aref buckets (gethash (gethash node component) levels))))
+      (remove nil (coerce buckets 'list)))))
+
 (defun %strata (rules)
   "STRATIFY without signalling: (values STRATA BAD-RULE CYCLE KIND). BAD-RULE
 is NIL when RULES are stratifiable; KIND is the bad edge's, :NOT or
@@ -572,40 +596,15 @@ is NIL when RULES are stratifiable; KIND is the bad edge's, :NOT or
                              (setf (gethash w on-stack) nil)
                              (push w members)
                              (when (eq w v) (return))))
-                     (let ((id (length components)))
-                       (dolist (w members) (setf (gethash w component) id))
-                       (push members components))))))
+                     (dolist (w members) (setf (gethash w component) members))
+                     (push members components)))))
         (dolist (v nodes)
           (unless (gethash v index) (visit v))))
-      ;; Negative edge inside a component: the first such rule in RULES.
-      ;; EDGES are in rule order, so that is the rule of the first such edge.
-      (dolist (e edges)
-        (when (and (third e)
-                   (eql (gethash (first e) component) (gethash (second e) component)))
-          (return-from %strata
-            (values nil (fourth e)
-                    (sort (copy-list (nth (- (length components) 1 (gethash (first e) component))
-                                          components))
-                          #'term<)
-                    (third e)))))
-      ;; Strata: components in topological order (reverse of emission).
-      (let ((level (make-hash-table :test 'eq)) ; component id -> stratum
-            (incoming (make-hash-table :test 'eq)))
-        (dolist (e edges)
-          (push e (gethash (gethash (second e) component) incoming)))
-        ;; An edge A -> B puts B's component before A's in Tarjan's output, so
-        ;; a component's predecessors have larger ids.
-        (loop for id from (1- (length components)) downto 0
-              do (let ((m 0))
-                   (dolist (e (gethash id incoming))
-                     (let ((from (gethash (first e) component)))
-                       (unless (= from id)
-                         (setf m (max m (+ (gethash from level) (if (third e) 1 0)))))))
-                   (setf (gethash id level) m)))
-        (let* ((count (let ((m -1))
-                        (dolist (v nodes (1+ m))
-                          (setf m (max m (gethash (gethash v component) level))))))
-               (buckets (make-array count :initial-element '())))
-          (dolist (v (reverse nodes))
-            (push v (aref buckets (gethash (gethash v component) level))))
-          (values (remove nil (coerce buckets 'list)) nil nil))))))
+      ;; Visit edges in rule order so the first bad rule wins.
+      (dolist (edge edges)
+        (destructuring-bind (from to kind rule) edge
+          (let ((group (gethash from component)))
+            (when (and kind (eq group (gethash to component)))
+              (return-from %strata
+                (values nil rule (sort (copy-list group) #'term<) kind))))))
+      (values (%group-strata nodes edges component components) nil nil))))
