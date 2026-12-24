@@ -19,7 +19,7 @@
 
 (defsystem "logic-protocol/tests"
   :description "Protocol tests: terms, rule syntax, safety, stratification, restarts, budgets, normalization, weak constraints (mock backend)"
-  :depends-on ("logic-protocol" "rove" "bordeaux-threads")
+  :depends-on ("logic-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2") "bordeaux-threads")
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -42,7 +42,7 @@
 
 (defsystem "logic-protocol/conformance"
   :description "Backend conformance suite: runs against *LOGIC-BACKEND* (see conformance/package.lisp); CHECK-MODEL, an independent model and proof checker"
-  :depends-on ("logic-protocol" "rove" "bordeaux-threads")
+  :depends-on ("logic-protocol" (:version "rove" "0.15.1") "bordeaux-threads")
   :pathname "conformance"
   :serial t
   :components ((:file "package")
