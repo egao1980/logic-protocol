@@ -2,15 +2,20 @@
 
 (defun fact-values (fs)
   "((n k value) ...) in the session's order; NIL before the first answer."
-  (declare (ignore fs))
-  (not-implemented 'fact-values))
+  (check-type fs fact-session)
+  (loop for (symbol . value) in (optimize-protocol:session-values (session-session fs))
+        for pair = (gethash symbol (variable-keys fs))
+        when pair collect (append pair (list value))))
 
 (defun fact-value (fs n k)
   "The value of the variable N K and T, or NIL and NIL."
-  (declare (ignore fs n k))
-  (not-implemented 'fact-value))
+  (let ((symbol (variable-symbol fs n k)))
+    (if symbol
+        (optimize-protocol:session-value (session-session fs) symbol)
+        (values nil nil))))
 
 (defun value-facts (fs)
   "((:value n k value) ...) sorted by FACT<."
-  (declare (ignore fs))
-  (not-implemented 'value-facts))
+  (logic-protocol:sort-facts
+   (loop for entry in (fact-values fs)
+         collect (cons :value entry))))

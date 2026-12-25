@@ -15,6 +15,18 @@
                      (logic-optimize-error-reason c)
                      (logic-optimize-error-facts c)))))
 
-(defun not-implemented (name)
-  "What every function of the contract stubs signals."
-  (error "logic-protocol/optimize: ~A is not implemented" name))
+(defun refuse (program reason facts &key continue)
+  "Signal a LOGIC-OPTIMIZE-ERROR of PROGRAM with REASON and FACTS (sorted by
+FACT<). With CONTINUE true the restart CONTINUE is offered, associated with
+the condition, and REFUSE returns NIL when it is taken; else it never returns."
+  (declare (type keyword reason) (type list facts))
+  (let ((condition (make-condition 'logic-optimize-error
+                                   :program program
+                                   :reason reason
+                                   :facts (logic-protocol:sort-facts (copy-list facts)))))
+    (if continue
+        (restart-case (error condition)
+          (continue ()
+            :report "Go on without the offending facts."
+            nil))
+        (error condition))))
