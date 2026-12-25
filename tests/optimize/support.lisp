@@ -131,17 +131,22 @@ and order; so are its soft rows. KEYS go to the fresh MAKE-FACT-SESSION."
 (defmacro refusal (form)
   "Evaluate FORM. When it signals a LOGIC-OPTIMIZE-ERROR, unwind and return
 (REASON FACTS CONTINUE-P): the reason, the offending facts, and whether the
-restart CONTINUE was there. :NO-ERROR when FORM returns."
-  (let ((c (gensym "C")) (tag (gensym "REFUSAL")))
+restart CONTINUE was there. :NO-ERROR when FORM returns.
+CONTINUE-P is about a restart FORM itself offers: a CONTINUE that was already
+there around the test (sbcl --eval has one) does not count."
+  (let ((c (gensym "C")) (tag (gensym "REFUSAL")) (ambient (gensym "AMBIENT"))
+        (found (gensym "FOUND")))
     `(block ,tag
-       (handler-bind ((logic-optimize-error
-                        (lambda (,c)
-                          (return-from ,tag
-                            (list (logic-optimize-error-reason ,c)
-                                  (logic-optimize-error-facts ,c)
-                                  (and (find-restart 'continue ,c) t))))))
-         (setf *sink* ,form)
-         :no-error))))
+       (let ((,ambient (find-restart 'continue)))
+         (handler-bind ((logic-optimize-error
+                          (lambda (,c)
+                            (let ((,found (find-restart 'continue ,c)))
+                              (return-from ,tag
+                                (list (logic-optimize-error-reason ,c)
+                                      (logic-optimize-error-facts ,c)
+                                      (and ,found (not (eq ,found ,ambient)) t)))))))
+           (setf *sink* ,form)
+           :no-error)))))
 
 (defmacro refusing-condition (form)
   "The LOGIC-OPTIMIZE-ERROR that FORM signals (unwinding), or NIL."
