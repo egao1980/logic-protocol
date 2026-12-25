@@ -54,6 +54,60 @@ that come or changed kind, the rows of NEW that come or changed."
      (loop for row in added-rows
            collect (list* :add-row (row-entry-pair row))))))
 
+(defun caller-mentions (fs)
+  "An EQ table of the variables that a constraint the caller added to the
+optimize session directly mentions: the terms of every row and soft row of the
+session's problem that is not a row of FS and does not go with its variable.
+What goes with a variable is its range, the ids (:LOWER SYMBOL) and
+(:UPPER SYMBOL), and the wish (:EDIT SYMBOL) of an edit variable."
+  (let* ((session (session-session fs))
+         (problem (optimize-protocol:session-problem session))
+         (edits (mapcar #'first (optimize-protocol:session-edit-variables session)))
+         (row-index (form-row-index (session-form fs)))
+         (mentions (make-hash-table :test #'eq)))
+    (flet ((own-p (id)
+             (if (consp id)
+                 (case (first id)
+                   ((:lower :upper) t)
+                   (:edit (and (member (second id) edits) t)))
+                 (let ((pair (gethash id (row-keys fs))))
+                   (and pair (gethash pair row-index) t))))
+           (note (row)
+             (loop for (symbol) in (third row)
+                   do (setf (gethash symbol mentions) t))))
+      (dolist (row (optimize-protocol:problem-rows problem))
+        (unless (own-p (first row))
+          (note row)))
+      (dolist (row (optimize-protocol:problem-soft-rows problem))
+        (unless (own-p (first row))
+          (note row))))
+    mentions))
+
+(defun variables-in-use (fs removed-variables)
+  "Those of REMOVED-VARIABLES (entries of the form FS reflects) that cannot go:
+the objective mentions them, or a constraint the caller added to the optimize
+session does. Removing one would be refused by optimize-protocol after the
+rows were removed, so it is looked for before the first change."
+  (when removed-variables
+    (let ((mentions (caller-mentions fs)))
+      (remove-if-not (lambda (variable)
+                       (let ((pair (variable-entry-pair variable)))
+                         (or (member pair (session-objective-pairs fs) :test #'equal)
+                             (gethash (variable-id fs pair) mentions))))
+                     removed-variables))))
+
+(defun may-require-more-p (added-variables added-rows)
+  "True when what a delta adds can make the problem require more of the
+backend than the session's problem does: a variable of a kind other than :REAL
+(:INTEGER) or a soft row (:STRENGTHS, :QUADRATIC under a squared level). The
+objective, which decides the rest, is fixed."
+  (or (some (lambda (variable) (not (eq (variable-entry-kind variable) :real)))
+            added-variables)
+      (some (lambda (row)
+              (let ((level (row-fact-level (row-entry-fact row))))
+                (and level (not (eq level :required)))))
+            added-rows)))
+
 (defun preflight (fs new)
   "Signal optimize-protocol's own refusal of the problem of the form NEW before
 the session is touched. Each change of a session is refused or made as a whole,
@@ -61,7 +115,8 @@ a sequence is not, and a removal cannot be undone (the value goes with the
 variable). So when the problem would require more than the session's problem
 does, the backend is asked through a scratch MAKE-SESSION that is dropped. The
 condition is unwound and signalled again as it is: MAKE-SESSION's USE-BACKEND
-must not be offered, a session keeps its backend."
+must not be offered, a session keeps its backend. Builds two whole problems:
+MOVE-TO calls it only for a delta that can require more (MAY-REQUIRE-MORE-P)."
   (let* ((session (session-session fs))
          (target (target-problem fs new)))
     (unless (subsetp (optimize-protocol:problem-requirements target)
@@ -97,6 +152,16 @@ must not be offered, a session keeps its backend."
              (optimize-protocol:add-constraint
               session (row-form fs (gethash pair (form-row-index new)))))))))))
 
+(defun row-order-after (order removed-rows added-rows)
+  "ORDER, the pairs of the rows in the order the optimize session has them,
+after a delta: the removed rows gone, the added rows at the end, as
+optimize-protocol sessions append."
+  (let ((gone (make-hash-table :test #'equal)))
+    (dolist (row removed-rows)
+      (setf (gethash (row-entry-pair row) gone) t))
+    (append (remove-if (lambda (pair) (gethash pair gone)) order)
+            (mapcar #'row-entry-pair added-rows))))
+
 (defun move-to (fs new-facts)
   "Make FS reflect NEW-FACTS (vocabulary facts, sorted by FACT<, not checked)
 less what the checks drop by CONTINUE. The changes made."
@@ -105,19 +170,18 @@ less what the checks drop by CONTINUE. The changes made."
          (new (derive facts)))
     (multiple-value-bind (removed-rows removed-variables added-variables added-rows)
         (diff (session-form fs) new)
-      (let ((in-use (remove-if-not (lambda (variable)
-                                     (member (variable-entry-pair variable)
-                                             (session-objective-pairs fs)
-                                             :test #'equal))
-                                   removed-variables)))
+      (let ((in-use (variables-in-use fs removed-variables)))
         (when in-use
           (refuse program :variable-in-use (mapcar #'variable-entry-fact in-use))))
       (let ((changes (plan fs removed-rows removed-variables added-variables added-rows)))
         (when changes
-          (preflight fs new)
+          (when (may-require-more-p added-variables added-rows)
+            (preflight fs new))
           (execute fs new changes))
         (setf (session-facts fs) facts
-              (session-form fs) new)
+              (session-form fs) new
+              (session-row-order fs)
+              (row-order-after (session-row-order fs) removed-rows added-rows))
         changes))))
 
 (defun apply-delta (fs delta)
@@ -131,8 +195,10 @@ added, checked as a whole. The changes are data, in the order they were made:
 written, the sums of its terms and the kinds of their variables. Does not
 solve. A delta with no vocabulary fact returns NIL and touches nothing.
 Signals LOGIC-OPTIMIZE-ERROR before the session is touched (CONTINUE on the six
-checks; none on :VARIABLE-IN-USE); OPTIMIZE-PROTOCOL:OPTIMIZE-UNSUPPORTED passes
-through. Not handled, FS is as it was."
+checks; none on :VARIABLE-IN-USE: a variable that would go or change kind while
+the objective, or a constraint the caller added to the optimize session,
+mentions it); OPTIMIZE-PROTOCOL:OPTIMIZE-UNSUPPORTED passes through. Not
+handled, FS is as it was."
   (check-type fs fact-session)
   (flet ((vocabulary (facts)
            (loop for fact in facts

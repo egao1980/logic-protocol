@@ -19,39 +19,25 @@ An id the fact session did not make has no fact here.")
          :documentation "The explanation as text, with no trailing newline."))
   (:documentation "An infeasible core, as facts, proofs, base facts, rules and text."))
 
-;;; The text. Its own printer: nothing of the caller's printer variables is read.
-
-(defun write-constant (constant stream)
-  "Symbols by name in lower case without a package, keywords with their colon,
-numbers as rationals, strings in double quotes."
-  (typecase constant
-    (keyword (write-char #\: stream)
-             (write-string (string-downcase (symbol-name constant)) stream))
-    (symbol (write-string (string-downcase (symbol-name constant)) stream))
-    (t (with-standard-io-syntax
-           (let ((*print-readably* nil))
-             (prin1 constant stream))))))
-
-(defun write-fact (fact stream)
-  "FACT as a list of constants: (:row fits window :<= 500)."
-  (write-char #\( stream)
-  (loop for (constant . more) on fact
-        do (write-constant constant stream)
-           (when more (write-char #\Space stream)))
-  (write-char #\) stream))
+;;; The text. Its own printer (WRITE-FACT, with the conditions): nothing of the
+;;; caller's printer variables is read.
 
 (defun union-of-base-facts (proofs)
   "The base facts under PROOFS, each once, sorted by FACT<."
-  (logic-protocol:sort-facts
-   (remove-duplicates (loop for proof in proofs
-                            append (copy-list (logic-protocol:proof-base-facts proof)))
-                      :test #'equal)))
+  (let ((seen (make-hash-table :test #'equal))
+        (facts '()))
+    (dolist (proof proofs)
+      (dolist (fact (logic-protocol:proof-base-facts proof))
+        (unless (gethash fact seen)
+          (setf (gethash fact seen) t)
+          (push fact facts))))
+    (logic-protocol:sort-facts facts)))
 
 (defun core-text (count core proofs term-facts)
   "The head line for COUNT ids; then each fact of CORE and, under it, the base
 facts under its own proof and the proofs of its row's :TERM facts, the fact
-itself left out. PROOFS is ((fact . proof) ...); TERM-FACTS gives the :TERM
-facts of a core fact."
+itself left out. PROOFS is an EQUAL table from fact to proof; TERM-FACTS gives
+the :TERM facts of a core fact."
   (with-output-to-string (stream)
     (if (= count 1)
         (write-string "infeasible: 1 row cannot hold" stream)
@@ -61,7 +47,7 @@ facts of a core fact."
       (write-string "  " stream)
       (write-fact fact stream)
       (let ((under (loop for one in (cons fact (funcall term-facts fact))
-                         collect (cdr (assoc one proofs :test #'equal)))))
+                         collect (gethash one proofs))))
         (dolist (base (remove fact (union-of-base-facts under) :test #'equal))
           (terpri stream)
           (write-string "    " stream)
@@ -82,14 +68,23 @@ for a bound id (:LOWER SYMBOL) or (:UPPER SYMBOL) of a variable of FS, else NIL.
              (entry (and pair (gethash pair (form-row-index form)))))
         (and entry (row-entry-fact entry)))))
 
-(defun row-term-facts (fs fact)
-  "The :TERM facts FS reflects for the row of the :ROW fact FACT, in FACT<
-order; NIL for another fact."
+(defun term-facts-by-row (fs)
+  "An EQUAL table from the pair of a row to the :TERM facts FS reflects for
+it, in FACT< order."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (fact (session-facts fs))
+      (when (eq (first fact) :term)
+        (push fact (gethash (fact-pair fact) table))))
+    (maphash (lambda (pair facts)
+               (setf (gethash pair table) (nreverse facts)))
+             table)
+    table))
+
+(defun row-term-facts (index fact)
+  "The :TERM facts of the row of the :ROW fact FACT in INDEX, a table of
+TERM-FACTS-BY-ROW; NIL for another fact."
   (when (eq (first fact) :row)
-    (let ((pair (fact-pair fact)))
-      (loop for other in (session-facts fs)
-            when (and (eq (first other) :term) (equal (fact-pair other) pair))
-              collect other))))
+    (values (gethash (fact-pair fact) index))))
 
 (defun explain-core (fs &key (minimal t))
   "NIL when the required rows can hold, else a CORE-EXPLANATION.
@@ -106,14 +101,18 @@ nothing beyond what the core asks of the backend and writes nothing."
     (when ids
       (let* ((program (session-program fs))
              (form (session-form fs))
+             (index (term-facts-by-row fs))
              (core (loop for id in ids
                          for fact = (core-fact fs form id)
                          when fact collect fact))
-             (facts (logic-protocol:sort-facts
-                     (remove-duplicates
-                      (append core (loop for fact in core
-                                         append (row-term-facts fs fact)))
-                      :test #'equal)))
+             (facts (let ((seen (make-hash-table :test #'equal))
+                          (facts '()))
+                      (dolist (fact core)
+                        (dolist (one (cons fact (row-term-facts index fact)))
+                          (unless (gethash one seen)
+                            (setf (gethash one seen) t)
+                            (push one facts))))
+                      (logic-protocol:sort-facts facts)))
              (answers (loop for fact in facts
                             collect (cons fact (logic-protocol:explain program fact))))
              (missing (loop for (fact . answer) in answers
@@ -121,10 +120,15 @@ nothing beyond what the core asks of the backend and writes nothing."
                               collect fact)))
         (when missing
           (refuse program :not-in-model missing))
-        (let ((rules '()))
-          (loop for (nil . proof) in answers
-                do (dolist (rule (logic-protocol:proof-rules proof))
-                     (pushnew rule rules :test #'eq)))
+        (let ((proofs (make-hash-table :test #'equal))
+              (used (make-hash-table :test #'eq))
+              (rules '()))
+          (loop for (fact . proof) in answers
+                do (setf (gethash fact proofs) proof)
+                   (dolist (rule (logic-protocol:proof-rules proof))
+                     (unless (gethash rule used)
+                       (setf (gethash rule used) t)
+                       (push rule rules))))
           (make-instance 'core-explanation
                          :ids ids
                          :core core
@@ -132,5 +136,5 @@ nothing beyond what the core asks of the backend and writes nothing."
                          :proofs answers
                          :base-facts (union-of-base-facts (mapcar #'cdr answers))
                          :rules (nreverse rules)
-                         :text (core-text (length ids) core answers
-                                          (lambda (fact) (row-term-facts fs fact)))))))))
+                         :text (core-text (length ids) core proofs
+                                          (lambda (fact) (row-term-facts index fact)))))))))

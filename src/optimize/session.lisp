@@ -81,6 +81,8 @@ Terms add; a sum of 0 is no term."
           :documentation "The reflected set: checked, sorted by FACT<.")
    (form :initform (derive '()) :accessor session-form
          :documentation "(DERIVE facts).")
+   (row-order :initform '() :accessor session-row-order
+              :documentation "The pairs of the rows in the order the optimize session has them.")
    (levels :initarg :levels :reader session-levels
            :documentation "The levels in force.")
    (problem-options :initarg :problem-options :reader session-problem-options
@@ -278,7 +280,8 @@ go on without the offending facts); optimize-protocol's conditions pass through.
     (setf (session-session fs)
           (optimize-protocol:make-session (target-problem fs form) :backend backend))
     (setf (session-facts fs) facts
-          (session-form fs) form)
+          (session-form fs) form
+          (session-row-order fs) (mapcar #'row-entry-pair (form-rows form)))
     fs))
 
 (defun name-facts (fs)
@@ -286,16 +289,20 @@ go on without the offending facts); optimize-protocol's conditions pass through.
 variables, then its rows, each group in the session's order. Ground atoms for
 OPTIMIZE-PROTOCOL/ACCEPTANCE:JUDGE ... :FACTS. What the caller added to the
 session directly has no pair and is left out."
-  (let ((problem (fact-session-problem fs)))
+  (let ((problem (fact-session-problem fs))
+        (ids (make-hash-table :test #'eq)))
+    ;; The ids the session's problem has, by its rows; the order is the one FS
+    ;; put the rows in, which no reader of the problem gives for required and
+    ;; soft rows together.
+    (loop for (id) in (optimize-protocol:problem-rows problem)
+          do (setf (gethash id ids) t))
+    (loop for (id) in (optimize-protocol:problem-soft-rows problem)
+          do (setf (gethash id ids) t))
     (append
      (loop for variable in (optimize-protocol:problem-variables problem)
            for symbol = (optimize-protocol:variable-name variable)
            for pair = (variable-key fs symbol)
            when pair collect (list* :variable-name symbol pair))
-     (loop for constraint in (optimize-protocol:problem-constraints problem)
-           for id = (and (consp constraint)
-                         (eq (first constraint) :constraint)
-                         (consp (rest constraint))
-                         (second constraint))
-           for pair = (row-key fs id)
-           when pair collect (list* :row-name id pair)))))
+     (loop for pair in (session-row-order fs)
+           for id = (row-id fs pair)
+           when (gethash id ids) collect (list* :row-name id (copy-list pair))))))
