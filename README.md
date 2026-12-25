@@ -23,6 +23,8 @@ No backend inside. The default is [logic-backend-datalog](https://github.com/ega
 | `logic-protocol` | the protocol |
 | `logic-protocol/tests` | protocol tests on a mock backend (checks, restarts, migration, normalization, budgets) |
 | `logic-protocol/conformance` | the backend conformance suite: runs against `*logic-backend*`, skips what a backend's `backend-features` lack. Every backend (Datalog now, ASP in L5, Prolog in L6) runs it from its own test-op. Every test that builds a program ends with `check-model` |
+| `logic-protocol/optimize` | optimization problems from facts (0.9, package `logic-protocol/optimize`, nickname `stack-logic-optimize`): a program's `:variable`, `:row` and `:term` facts as an [optimize-protocol](https://github.com/egao1980/optimize-protocol) session, fact deltas into it, an infeasible core explained back to rules and facts. Depends on `optimize-protocol` 0.5.0; loads no backend. A caller that never uses it loads none of it |
+| `logic-protocol/optimize/tests` | its tests, on `logic-backend-datalog`, `optimize-backend-simplex` and `optimize-backend-cassowary`. `logic-protocol/tests` depends on it, so `(asdf:test-system "logic-protocol")` runs both suites |
 
 Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/logic.md).
 
@@ -75,6 +77,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Changes
 
+- 0.9.0: new system `logic-protocol/optimize` (cl-stack#1135): `make-fact-session`, `apply-delta`, `synchronize`, `update-facts`, `fact-values`, `value-facts`, `name-facts`, `explain-core`, the condition `logic-optimize-error`. `logic-protocol` itself is unchanged apart from its version.
 - 0.8.1 uses `atomic-protocol` 0.2.0 to publish both sorted delta lists to concurrent readers on all supported Lisps (#24).
 - 0.8.0: `copy-program` and `backend-copy-state` (one rule set evaluated against many fact sets, logic-backend-datalog#20); conformance `copy-test` (independent copies, copies with facts against `:assume` and a rebuilt program, 8 threads copying one program). The delta of `update`, `add-rules` and `tick` is sorted on its first read, not before it is returned (logic-protocol#21): most callers never read it. `delta-added` / `delta-removed` are now generic functions; `delta-empty-p` never sorts. Faster input checks: a relation is checked once per `update` / `:assume` call, `exact-form` walks list spines in a loop and copies nothing when there is no float, and answer sorting computes each answer's values once.
 - 0.7.0: stratified aggregates (logic-protocol#7). New literal `(aggregate OP RESULT [TERM] LIT…)`, `aggregate` reserved; `aggregate-literal-p` and its readers, `aggregate-group-variables`, `aggregate-local-variables`, `rule-variables`; safety, stratification (`logic-aggregate-cycle`) and the `:aggregates` feature; `proof-aggregates`, `aggregate-step`. Query answers and proof bindings leave aggregate locals out. `check-model` evaluates aggregates and checks aggregate steps; conformance `aggregate-test` (calendar-shaped first-free-day and first-in-first-out substitutes over a 427-day window across a year end, group by, empty groups, bounded witnesses, updates, `:assume`, why-not, the recursion error).
