@@ -1,5 +1,5 @@
 (defsystem "logic-protocol"
-  :version "0.10.0"
+  :version "0.11.0"
   :description "CLOS logic protocol for cl-stack: facts, rules, queries, incremental update, proofs (Track L)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -15,7 +15,36 @@
                (:file "backend")
                (:file "program")
                (:file "weak"))
-  :in-order-to ((test-op (test-op "logic-protocol/tests"))))
+  :in-order-to ((test-op (test-op "logic-protocol/tests")
+                         (test-op "logic-protocol/choices/tests"))))
+
+;;; The protocol itself needs no solver; this system does.
+(defsystem "logic-protocol/choices"
+  :version "0.11.0"
+  :description "Choice rules and integrity constraints over the model of a program, solved on sat-protocol: a solution, or the instances that cannot hold together. Loads no backend of either protocol"
+  :author "Nikolai Matiushev"
+  :license "MIT"
+  :depends-on ("logic-protocol" (:version "sat-protocol" "0.9.0"))
+  :serial t
+  :pathname "src/choices"
+  :components ((:file "package")
+               (:file "ground")
+               (:file "solve"))
+  :in-order-to ((test-op (test-op "logic-protocol/choices/tests"))))
+
+(defsystem "logic-protocol/choices/tests"
+  :description "logic-protocol/choices on the Datalog and the CDCL backend, and against brute force"
+  :depends-on ("logic-protocol/choices"
+               (:version "logic-backend-datalog" "0.8.2")
+               (:version "sat-backend-cdcl" "0.5.1")
+               (:version "rove" "0.15.1"))
+  :pathname "tests/choices"
+  :serial t
+  :components ((:file "package")
+               (:file "choices-test"))
+  :perform (test-op (o c)
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "logic-protocol/tests"
   :description "Protocol tests: terms, rule syntax, safety, stratification, restarts, budgets, normalization, weak constraints (mock backend)"
