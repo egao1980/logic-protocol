@@ -98,7 +98,9 @@ aggregate), then aggregates."
             (:choice (and (lacks :choice) :choice))
             (:constraint (and (lacks :constraint) :constraint))
             (:weak (and (lacks :weak-constraints) :weak-constraints)))
-          (%body-feature features (rule-body rule))))))
+          (or (%body-feature features (rule-body rule))
+              (loop for element in (rule-choice-elements rule)
+                      thereis (%body-feature features (cdr element))))))))
 
 (defun %body-feature (features body)
   "The feature (of negation, then aggregates) FEATURES lack for BODY, or NIL."

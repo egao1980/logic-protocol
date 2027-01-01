@@ -60,6 +60,26 @@
   (let ((r (parse-rule '(rule (choice nil 2 (pick ?x)) :- (item ?x)))))
     (ok (equal (rule-choice-bounds r) '(nil . 2)))))
 
+(deftest parse-choice-elements
+  (let ((r (parse-rule '(rule (choice 1 1 (each (at ?t ?s) (slot ?s) (not (closed ?s)))
+                                      (at ?t :later))
+                         :- (task ?t)))))
+    (ok (eq :choice (rule-kind r)))
+    (ok (equal '((at ?t ?s) (at ?t :later)) (rule-head-atoms r)))
+    (ok (equal '(((at ?t ?s) (slot ?s) (not (closed ?s))) ((at ?t :later)))
+               (rule-choice-elements r)))
+    (ok (null (rule-unsafe-variables r)) "an element binds its own variables")
+    (ok (equal '((closed slot task) (at))
+               (mapcar (lambda (stratum) (sort (copy-list stratum) #'string<))
+                       (stratify (list r))))
+        "a choice rests on the conditions of its elements"))
+  (ok (equal '(?s) (rule-unsafe-variables
+                    (parse-rule '(rule (choice 1 1 (each (at ?t ?s) (task ?t))) :- (task ?t))))))
+  (ok (equal '(?s) (rule-unsafe-variables
+                    (parse-rule '(rule (choice 1 1 (each (at ?t ?s) (slot ?s)) (by ?s)) :- (task ?t)))))
+      "what one element binds another does not have")
+  (ok (null (rule-choice-elements (parse-rule '(rule (p ?x) :- (q ?x)))))))
+
 (deftest parse-by-symbol-name
   ;; Data read into another package (L1 loads settings): RULE, NOT, NEXT and
   ;; the built-ins are recognised by name.
@@ -86,6 +106,9 @@
      ('(rule :-))
      ('(rule (choice 1 2) :- (q 1)))
      ('(rule (choice "x" 2 (p 1)) :- (q 1)))
+     ('(rule (choice 1 1 (each (p 1))) :- (q 1)))
+     ('(rule (choice 1 1 (each (p ?x) 3)) :- (q 1)))
+     ('(rule (choice 1 1 (each (p ?x) (aggregate :count ?x (q ?y)))) :- (q 1)))
      ('(rule (p ?x) :- (not (not (q ?x)))))
      ('(rule (p 1) :- (< 1)))
      ('(rule (p 1) :- (choice 1 1 (q 1))))

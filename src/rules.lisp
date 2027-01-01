@@ -158,6 +158,10 @@
          :documentation ":NORMAL, :NEXT, :CONSTRAINT, :CHOICE or :WEAK.")
    (choice-bounds :initarg :choice-bounds :initform nil :reader rule-choice-bounds
                   :documentation "(LO . HI) for :CHOICE, else NIL.")
+   (choice-elements :initarg :choice-elements :initform '() :reader rule-choice-elements
+                    :documentation "For :CHOICE, one (ATOM . LITS) for each element
+in order: the atom may be chosen for every binding under which LITS, its own
+condition, hold; no LITS for an element written as a bare atom (0.11.0).")
    (weight :initarg :weight :initform nil :reader rule-weight
            :documentation "For :WEAK, the weight W of (weak COST TERM...): an
 integer or a variable. NIL for the other kinds.")
@@ -318,6 +322,29 @@ variable."
           (remove-if (lambda (v) (member v locals)) (atom-variables form))
           (atom-variables form)))))
 
+;;; The elements of a choice (since 0.11.0). An element of (choice LO HI
+;;; ELEMENT...) is an atom, or (each ATOM LIT...), clingo's  atom : lit, ...  :
+;;; the atom for every binding of its own variables under which the LITs hold.
+;;; "Exactly one slot for each task":
+;;;
+;;;   (rule (choice 1 1 (each (at ?task ?slot) (slot ?slot))) :- (task ?task))
+;;;
+;;; EACH is matched by SYMBOL-NAME (any package); a LIT is an atom, a built-in
+;;; or (not ...) of one; at least one LIT. Variables of the body are bound
+;;; before; the others are the element's own and must be bound by its LITs.
+;;; RULE-HEAD and RULE-HEAD-ATOMS are the atoms, RULE-CHOICE-ELEMENTS the atoms
+;;; with their conditions. A relation named EACH is still possible: its
+;;; arguments are terms.
+(defun %choice-element (x)
+  "The element X of a choice as (ATOM . LITS), or NIL when it is none."
+  (cond ((logic-atom-p x) (list x))
+        ((and (consp x) (proper-list-p x) (named-p (car x) "EACH")
+              (cddr x)
+              (logic-atom-p (second x))
+              (every #'%simple-literal-p (cddr x)))
+         (copy-list (cdr x)))
+        (t nil)))
+
 (defun %parse-rule (form name properties program)
   (let ((given form))
     (setf form (exact-form form))
@@ -332,7 +359,7 @@ as the caller wrote it."
       (fail "not a (rule …) form"))
     (let* ((parts (cdr form))
            (pos (position-if (lambda (x) (named-p x "-")) parts))
-           head-form body)
+           head-form body elements)
       (when (null parts) (fail "a rule needs a head or :-"))
       (cond ((eql pos 0)
              (setf head-form nil body (cdr parts))
@@ -367,17 +394,19 @@ as the caller wrote it."
                  (setf kind :next head (second head-form)))
                 ((and (consp head-form) (proper-list-p head-form)
                       (named-p (car head-form) "CHOICE"))
-                 (destructuring-bind (&optional lo hi &rest atoms) (cdr head-form)
+                 (destructuring-bind (&optional lo hi &rest forms) (cdr head-form)
                    (unless (and (typep lo '(or null integer)) (typep hi '(or null integer)))
                      (fail (%with-hint "choice bounds must be integers or NIL" head-form)))
-                   (unless (and atoms (every #'logic-atom-p atoms))
-                     (fail (%with-hint "(choice LO HI ATOM...) needs at least one atom" head-form)))
-                   (setf kind :choice head atoms bounds (cons lo hi))))
+                   (setf elements (mapcar #'%choice-element forms))
+                   (unless (and elements (notany #'null elements))
+                     (fail (%with-hint "(choice LO HI ELEMENT...) needs at least one element, an atom or (each ATOM LIT...)" head-form)))
+                   (setf kind :choice head (mapcar #'car elements) bounds (cons lo hi))))
                 ((and (consp head-form) (named-p (car head-form) "WEAK"))
                  (return-from %parse-exact-rule
                    (%parse-weak-rule form given head-form body name properties program)))
                 (t (fail (%with-hint (format nil "~S is not a rule head" head-form) head-form)))))
         (make-instance 'rule :head head :body body :kind kind :choice-bounds bounds
+                             :choice-elements elements
                              :name name :properties properties :form form)))))
 
 (defun %parse-weak-rule (form given head-form body name properties program)
@@ -443,7 +472,14 @@ literals read as a headless query. NIL when safe."
           (values (rule-body rule-or-body) (rule-form rule-or-body))
           (values rule-or-body rule-or-body))
     (let* ((bound (bound-variables body form))
-           (unsafe (remove-if (lambda (v) (member v bound)) (rule-variables rule-or-body))))
+           (elements (and (typep rule-or-body 'rule) (rule-choice-elements rule-or-body)))
+           (unsafe (remove-if (lambda (v) (member v bound))
+                              ;; what an element binds itself is looked at below
+                              (rule-variables (if elements body rule-or-body)))))
+      (dolist (element elements)
+        (let ((inner (bound-variables (cdr element) (cdr element) bound)))
+          (dolist (v (atom-variables element))
+            (unless (member v inner) (pushnew v unsafe)))))
       ;; Inside each aggregate: the locals, the group taken as bound.
       (dolist (lit body)
         (when (aggregate-literal-p lit)
@@ -557,7 +593,9 @@ is NIL when RULES are stratifiable; KIND is the bad edge's, :NOT or
         (let ((heads (mapcar #'atom-relation (rule-head-atoms rule)))
               (edge-p (member (rule-kind rule) '(:normal :choice))))
           (mapc #'node heads)
-          (dolist (lit (rule-body rule))
+          (dolist (lit (append (rule-body rule)
+                               (loop for element in (rule-choice-elements rule)
+                                     append (cdr element))))
             (loop for (atom . kind) in (%literal-atoms lit)
                   do (node (atom-relation atom))
                      (when edge-p

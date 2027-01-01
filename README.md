@@ -21,6 +21,7 @@ No backend inside. The default is [logic-backend-datalog](https://github.com/ega
 | System | What |
 |--------|------|
 | `logic-protocol` | the protocol |
+| `logic-protocol/choices` | choice rules and integrity constraints over a program's model, solved on sat-protocol (0.11; see below) |
 | `logic-protocol/tests` | protocol tests on a mock backend (checks, restarts, migration, normalization, budgets) |
 | `logic-protocol/conformance` | the backend conformance suite: runs against `*logic-backend*`, skips what a backend's `backend-features` lack. Every backend (Datalog now, ASP in L5, Prolog in L6) runs it from its own test-op. Every test that builds a program ends with `check-model` |
 
@@ -50,6 +51,38 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 - **Proofs**: `proof-aggregates` holds one `aggregate-step` per aggregate: the instantiated literal, value, number of solutions and at most `+aggregate-witness-limit+` (8) witnesses, each the facts of one solution (for `:min` / `:max` the solutions at the value). Witnesses are not premises, so a "first free day" step is one node.
 - A backend without `:aggregates` gets `logic-unsupported-rule` (feature `:aggregates`) for such rules and patterns. No successor built-in: with `min` and `max` the calendar rules need no counters or day chains.
 
+## Choices and constraints (`logic-protocol/choices`, 0.11)
+
+The program says what holds; a choice says what may be picked, a constraint what may not hold together. `solve-choices` finds a pick, or the rules and facts that leave none.
+
+```lisp
+(asdf:load-systems "logic-protocol/choices" "logic-backend-datalog" "sat-backend-cdcl")
+
+(defvar *p* (logic-protocol:make-program
+             :facts '((:task "lint") (:task "test") (:slot 1) (:slot 2) (:before "test" "lint"))))
+(defvar *rules*
+  (list (logic-protocol:parse-rule
+         '(rule (choice 1 1 (each (:at ?t ?s) (:slot ?s))) :- (:task ?t)) :name "one-slot")
+        (logic-protocol:parse-rule
+         '(rule :- (:before ?a ?b) (:at ?a ?s) (:at ?b ?r) (>= ?s ?r)) :name "in-order")))
+
+(let ((a (logic-protocol/choices:solve-choices *p* *rules*)))
+  (logic-protocol/choices:answer-status a)     ; => :SOLUTION
+  (logic-protocol/choices:answer-facts a))     ; => ((:AT "lint" 2) (:AT "test" 1))
+
+;; the same rules check a given pick
+(let ((a (logic-protocol/choices:solve-choices
+          *p* *rules* :fixed '((:at (:at "lint" 1) (:at "test" 2))))))
+  (logic-protocol/choices:answer-status a)     ; => :NONE
+  (mapcar #'logic-protocol/choices:instance-body (logic-protocol/choices:answer-core a)))
+;; => (((:BEFORE "test" "lint") (:AT "test" 2) (:AT "lint" 1) (>= 2 1)))
+```
+
+- **`(each ATOM LIT...)`** in a choice: the atom for every binding of its own variables under which the literals hold, clingo's `atom : lit, ...`. `rule-choice-elements` reads the elements.
+- **The answer**: `answer-status` is `:solution`, `:none` or `:budget`; `answer-facts`, sorted; `answer-support`, the choice and the facts that allow an atom; `answer-core`, `ground-instance`s (`instance-rule`, `instance-body`, `instance-atoms`) that cannot hold together, none of them superfluous when no budget was given; `answer-unsupported`, fixed atoms that no choice allows.
+- **The subset**: one layer of choices on a definite program, so the answers are those of ASP. A choice does not read what is chosen, and no constraint reads what the program derives from it: `logic-choice-error`. `check-choices` checks rules without solving. Recursion through a choice is for an ASP backend.
+- Runs on `*logic-backend*` (the program's) and `sat-protocol:*sat-backend*` or `:backend`; loads neither. The program is only read. The same program and rules give the same answer on a deterministic backend.
+
 ## Checking a model (`check-model`, 0.5)
 
 `logic-protocol/conformance` has a checker that shares no code with any backend. It reads a program through the front functions and evaluates rule bodies and built-ins itself, with a naive nested loop.
@@ -75,6 +108,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## Changes
 
+- 0.11.0: the system `logic-protocol/choices` (`solve-choices`, `check-choices`) and, in the grammar of choices, the element `(each ATOM LIT...)` with `rule-choice-elements` (#42). A choice element's conditions count in the safety and stratification checks. Everything else is unchanged; `logic-protocol` still depends on no solver.
 - 0.10.0: `logic-protocol/optimize` moved to optimize-protocol 0.10.0 as `optimize-protocol/logic` (package `optimize-protocol/logic`, nickname `stack-optimize-logic`): this protocol depends on no optimize system. Nothing else changed.
 - 0.9.0: new system `logic-protocol/optimize` (cl-stack#1135): `make-fact-session`, `apply-delta`, `synchronize`, `update-facts`, `fact-values`, `value-facts`, `name-facts`, `explain-core`, the condition `logic-optimize-error`. `logic-protocol` itself is unchanged apart from its version.
 - 0.8.1 uses `atomic-protocol` 0.2.0 to publish both sorted delta lists to concurrent readers on all supported Lisps (#24).

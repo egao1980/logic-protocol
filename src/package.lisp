@@ -49,4 +49,4 @@
    #:copy-program #:add-rule #:add-rules #:assert-fact #:retract-fact #:update
    #:query #:holds-p #:explain #:tick #:program-facts #:program-base-facts
    ;; weak constraints (weak.lisp)
-   #:weak-instances #:weak-cost))
+   #:weak-instances #:weak-cost #:rule-choice-elements))
